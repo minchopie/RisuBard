@@ -13,6 +13,8 @@ export type PromptSettings = {
     sendName: boolean
     utilOverride: boolean
     argonStableLoreBeforeHistory?: boolean
+    /** Stage A: also prepend always-active system module lore with CBS after the ver7 tier. Needs argonStableLoreBeforeHistory. */
+    argonStableLoreSettingTier?: boolean
     customChainOfThought?: boolean
     maxThoughtTagDepth?: number
     trimStartNewChat?: boolean

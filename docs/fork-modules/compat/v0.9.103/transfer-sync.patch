@@ -245,7 +245,7 @@ index 72806842..a8d2740f 100644
      //for unexpected error
 
 diff --git a/src/ts/process/index.svelte.ts b/src/ts/process/index.svelte.ts
-index 7ade46e..83e9fa0 100644
+index 7ade46e..43f0df1 100644
 --- a/src/ts/process/index.svelte.ts
 +++ b/src/ts/process/index.svelte.ts
 @@ -14,7 +14,7 @@
@@ -253,11 +253,11 @@ index 7ade46e..83e9fa0 100644
  import { parseChatML } from "../parser/chatML";
  import { loadLoreBookV3Prompt } from "./lorebook.svelte";
 -import { isStableAlwaysActiveLore, resolveStableLoreIndex } from "./lorebookStablePrefix";
-+import { isStableAlwaysActiveLore, isArgonStableLore, isArgonStableHeader, canPrependArgonLore, resolveStableLoreIndex } from "./lorebookStablePrefix";
++import { isStableAlwaysActiveLore, isArgonStableLore, isArgonStableHeader, canPrependArgonLore, resolveStableLoreIndex, isArgonSettingTierLore, isArgonSettingTierEnabled, chooseArgonStableLore } from "./lorebookStablePrefix";
  import { findCharacterbyId, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand, sleep } from "../util";
  import { requestChatData } from "./request/request";
  import { getPartialPresetStreamText } from './request/presetStreamPump';
-@@ -2648,19 +2648,34 @@
+@@ -2648,19 +2648,47 @@
  
      // Experimental: always-active lore goes in front of the chat history so it
      // stays inside the cacheable prefix (see lorebookStablePrefix.ts).
@@ -275,7 +275,11 @@ index 7ade46e..83e9fa0 100644
 +        : requestSettings.loreAlwaysActiveBeforeChat
 +            ? resolveStableLoreIndex(promptTemplate)
 +            : -1
++    // Stage A: a second opt-in tier; the request preset and its stored mirror must both enable it.
++    const argonStableLoreSettingTier = argonStableLoreBeforeHistory
++        && isArgonSettingTierEnabled(requestSettings.promptSettings, capturedLorePreset?.promptSettings, stableLoreIndex)
      const stableLorePrompts: OpenAIChat[] = []
++    const settingTierLorePrompts: OpenAIChat[] = []
 +    const originalLorePrompts: OpenAIChat[] = []
  
      for(const lorebook of normalActives){
@@ -292,15 +296,24 @@ index 7ade46e..83e9fa0 100644
 +        const stable = stableLoreIndex >= 0 && (argonStableLoreBeforeHistory
 +            ? isArgonStableLore(lorebook, `character:${currentChar.chaId}`)
 +            : isStableAlwaysActiveLore(lorebook))
++        if (!stable && argonStableLoreSettingTier && isArgonSettingTierLore(lorebook, `character:${currentChar.chaId}`)) {
++            settingTierLorePrompts.push(prompt)
++        }
 +        ;(stable ? stableLorePrompts : unformated.lorebook).push(prompt)
 +    }
-+    if (argonStableLoreBeforeHistory && !canPrependArgonLore(originalLorePrompts, stableLorePrompts)) {
++    if (argonStableLoreBeforeHistory && settingTierLorePrompts.length) {
++        // Layered fallback: tier 0 + tier 1, else tier 0 only (ver7), else the original lore block.
++        const chosen = chooseArgonStableLore(originalLorePrompts, stableLorePrompts, settingTierLorePrompts)
++        const moved = new Set(chosen)
++        stableLorePrompts.splice(0, stableLorePrompts.length, ...chosen)
++        unformated.lorebook = chosen.length ? originalLorePrompts.filter(p => !moved.has(p)) : originalLorePrompts
++    } else if (argonStableLoreBeforeHistory && !canPrependArgonLore(originalLorePrompts, stableLorePrompts)) {
 +        stableLorePrompts.length = 0
 +        unformated.lorebook = originalLorePrompts
      }
  
      const descActives = lorepmt.actives.filter(v => {
-@@ -3370,7 +3385,8 @@
+@@ -3370,7 +3398,8 @@
  
          let templateCardIndex = -1
          for(const card of template){
@@ -310,7 +323,7 @@ index 7ade46e..83e9fa0 100644
                  pushPrompts(stableLorePrompts, { kind: 'lorebook' })
              }
              switch(card.type){
-@@ -3473,6 +3489,20 @@
+@@ -3473,6 +3502,20 @@
                          pushPromptInfoBody(prompt.role, prompt.content, promptBodyformatedForChatStore)
                      }
  

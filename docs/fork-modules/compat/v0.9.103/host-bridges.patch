@@ -1052,10 +1052,10 @@ index eb540fc..d877ccb 100644
    plugins: [
 
 diff --git a/src/ts/process/lorebookStablePrefix.ts b/src/ts/process/lorebookStablePrefix.ts
-index 4118953..90a8844 100644
+index 4118953..959d29c 100644
 --- a/src/ts/process/lorebookStablePrefix.ts
 +++ b/src/ts/process/lorebookStablePrefix.ts
-@@ -1,16 +1,20 @@
+@@ -1,16 +1,22 @@
 -// Experimental "always-active lore before chat history" placement.
 -//
 -// Prompt caching only covers an unchanged prefix. Presets usually put the
@@ -1069,6 +1069,8 @@ index 4118953..90a8844 100644
 +// literal always-active module lore to the history header, in native order.
 +// Selection, budget and CBS evaluation remain in the caller. Actual cache
 +// reuse depends on the complete request prefix and is measured separately.
++// Stage A (opt-in argonStableLoreSettingTier): always-active system module lore
++// with CBS follows the ver7 tier in the header; the ver7 tier stays the minimum.
  
  interface StableLoreCandidate {
      pos: string
@@ -1085,7 +1087,7 @@ index 4118953..90a8844 100644
  }
  
  /** An always-active entry that goes to the plain lorebook block (no position, depth or injection decorator). */
-@@ -23,6 +27,49 @@
+@@ -23,6 +29,98 @@
          && entry.mode !== 'child'
  }
  
@@ -1105,6 +1107,36 @@ index 4118953..90a8844 100644
 +        && typeof raw === 'string' && !/\{\{|\{#/.test(raw)
 +}
 +
++/**
++ * Stage A tier 1: an always-active system module entry that isArgonStableLore
++ * rejected only because its raw text has CBS. Its rendered text is constant
++ * while the settings it reads stay the same.
++ */
++export function isArgonSettingTierLore(lore: StableLoreCandidate, characterScopeId: string): boolean {
++    if (isArgonStableLore(lore, characterScopeId)) return false
++    if (!isStableAlwaysActiveLore(lore) || lore.role !== 'system') return false
++    const scope = lore.sourceIdentity?.scopeId
++    const raw = lore.sourceIdentity?.entry?.content
++    return typeof scope === 'string' && scope.startsWith('module:')
++        && typeof raw === 'string' && /\{\{|\{#/.test(raw)
++}
++
++interface ArgonTierSettings {
++    argonStableLoreBeforeHistory?: boolean
++    argonStableLoreSettingTier?: boolean
++}
++
++/** Tier 1 needs both flags on the request preset and on its stored mirror, and a resolved (bound) header index. */
++export function isArgonSettingTierEnabled(
++    request: ArgonTierSettings | undefined,
++    stored: ArgonTierSettings | undefined,
++    stableLoreIndex: number,
++): boolean {
++    return stableLoreIndex >= 0
++        && request?.argonStableLoreBeforeHistory === true && request.argonStableLoreSettingTier === true
++        && stored?.argonStableLoreBeforeHistory === true && stored.argonStableLoreSettingTier === true
++}
++
 +interface RenderedLorePrompt {
 +    role: string
 +    content: string
@@ -1112,30 +1144,49 @@ index 4118953..90a8844 100644
 +    name?: string
 +}
 +
-+/** Unknown native merge shapes and trim-sensitive endpoints keep the original lore block. */
++/**
++ * Unknown native merge shapes and trim-sensitive endpoints keep the original lore block.
++ * `stable` is in header order, which may differ from the original order (tier 0, then tier 1).
++ */
 +export function canPrependArgonLore<T extends RenderedLorePrompt>(original: readonly T[], stable: readonly T[]): boolean {
 +    const active = original.filter(p => p.content.trim())
 +    const moved = stable.filter(p => p.content.trim())
 +    const selected = new Set(moved)
 +    const remaining = active.filter(p => !selected.has(p))
 +    if (!moved.length || !remaining.length) return false
++    // Each moved prompt must be a distinct prompt of the original list.
++    if (selected.size !== moved.length || moved.length + remaining.length !== active.length) return false
 +    const first = active[0]
 +    if (active.some(p => p.role !== 'system' || p.memo !== first.memo || p.name !== first.name)) return false
-+    // A new leading/trailing whole-message trim must not remove previously internal text.
++    // A new leading/trailing whole-message trim must not remove previously internal text,
++    // and text a native endpoint trim removed before must not become internal text.
 +    if (moved[0].content !== moved[0].content.trimStart()) return false
++    if (selected.has(first) && first.content !== first.content.trimStart()) return false
 +    if (remaining[0] !== first && remaining[0].content !== remaining[0].content.trimStart()) return false
 +    const last = active[active.length - 1]
-+    const movedLast = moved[moved.length - 1]
 +    const remainingLast = remaining[remaining.length - 1]
-+    if (movedLast === last && movedLast.content !== movedLast.content.trimEnd()) return false
++    if (selected.has(last) && last.content !== last.content.trimEnd()) return false
 +    if (remainingLast !== last && remainingLast.content !== remainingLast.content.trimEnd()) return false
 +    return true
++}
++
++/**
++ * Stage A layered fallback. Returns the prompts to prepend in header order:
++ * tier 0 + tier 1 when that set is safe, else tier 0 alone (the ver7 result)
++ * when that is safe, else none (the original lore block).
++ */
++export function chooseArgonStableLore<T extends RenderedLorePrompt>(original: readonly T[], tier0: readonly T[], tier1: readonly T[]): T[] {
++    if (tier1.length) {
++        const combined = [...tier0, ...tier1]
++        if (canPrependArgonLore(original, combined)) return combined
++    }
++    return canPrependArgonLore(original, tier0) ? [...tier0] : []
 +}
 +
  /**
   * Template index in front of which always-active lore is emitted, or -1 to
   * leave everything in the lorebook block.
-@@ -32,7 +79,46 @@
+@@ -32,7 +130,46 @@
   * The entries go right after the last persona or description block before the
   * chat, so they do not land under a header the preset wrote for the chat.
   */
@@ -1185,30 +1236,33 @@ index 4118953..90a8844 100644
      const firstLorebook = template.findIndex((card) => card.type === 'lorebook')
 
 diff --git a/src/ts/process/prompt.ts b/src/ts/process/prompt.ts
-index d7a4332..432c21c 100644
+index d7a4332..219ce8c 100644
 --- a/src/ts/process/prompt.ts
 +++ b/src/ts/process/prompt.ts
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,9 @@
      customChainOfThought?: boolean
      maxThoughtTagDepth?: number
      trimStartNewChat?: boolean
 +    argonStableLoreBeforeHistory?: boolean
++    /** Stage A: also prepend always-active system module lore with CBS after the ver7 tier. Needs argonStableLoreBeforeHistory. */
++    argonStableLoreSettingTier?: boolean
  }
  
  export type PromptRole = 'user'|'bot'|'system'
 
 diff --git a/src/ts/process/lorebookStablePrefix.test.ts b/src/ts/process/lorebookStablePrefix.test.ts
-index b6eb6fa..e24e22b 100644
+index b6eb6fa..83a8873 100644
 --- a/src/ts/process/lorebookStablePrefix.test.ts
 +++ b/src/ts/process/lorebookStablePrefix.test.ts
-@@ -1,5 +1,5 @@
+@@ -1,5 +1,6 @@
  import { describe, expect, it } from 'vitest'
 -import { isStableAlwaysActiveLore, resolveStableLoreIndex } from './lorebookStablePrefix'
 +import { isStableAlwaysActiveLore, isArgonStableLore, isArgonStableHeader, canPrependArgonLore, resolveStableLoreIndex } from './lorebookStablePrefix'
++import { isArgonSettingTierLore, isArgonSettingTierEnabled, chooseArgonStableLore } from './lorebookStablePrefix'
  
  const cards = (...types: string[]) => types.map((type) => ({ type }))
  const lore = (over: Record<string, unknown> = {}, entry: Record<string, unknown> = { alwaysActive: true, mode: 'normal' }) => ({
-@@ -52,3 +52,116 @@
+@@ -52,3 +53,226 @@
          expect(isStableAlwaysActiveLore(lore({}, { alwaysActive: true, mode: 'child' }))).toBe(false)
      })
  })
@@ -1323,5 +1377,115 @@ index b6eb6fa..e24e22b 100644
 +        expect(isArgonStableHeader(' ' + hb + '\nPrevious fixture')).toBe(false)
 +        expect(isArgonStableHeader('\n' + hb + '\nPrevious fixture')).toBe(false)
 +        expect(isArgonStableHeader(hb + '{{getvar::fixture}}')).toBe(false)
++    })
++})
++
++
++describe('Stage A setting tier classification and flags', () => {
++    const scope = 'character:fixture'
++    const entry = (scopeId: string, content = 'neutral', extra = {}, flags = {}) => ({
++        pos: '', inject: null, role: 'system',
++        sourceIdentity: { scopeId, entry: { alwaysActive: true, mode: 'constant', content, ...flags } },
++        ...extra,
++    })
++    it('takes only always-active system module entries that tier 0 rejected for CBS', () => {
++        expect(isArgonSettingTierLore(entry('module:fixture', '{{getglobalvar::toggle_fixture}}'), scope)).toBe(true)
++        expect(isArgonSettingTierLore(entry('module:fixture', '{#legacy#}'), scope)).toBe(true)
++        expect(isArgonSettingTierLore(entry('module:fixture'), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry(scope, '{{getvar::fixture}}'), scope)).toBe(false)
++    })
++    it('keeps a CBS module entry with a non-system role in the lore block', () => {
++        for (const role of ['assistant', 'user']) {
++            expect(isArgonSettingTierLore(entry('module:fixture', '{{getglobalvar::toggle_fixture}}', { role }), scope)).toBe(false)
++        }
++    })
++    it('keeps chat-local and other-character CBS entries in the lore block', () => {
++        expect(isArgonSettingTierLore(entry('chat:fixture', '{{getglobalvar::toggle_fixture}}'), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('character:other', '{{getglobalvar::toggle_fixture}}'), scope)).toBe(false)
++    })
++    it('keeps positioned, injected, child and keyword entries in the lore block', () => {
++        const cbs = '{{getglobalvar::toggle_fixture}}'
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, { pos: 'depth' }), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, { inject: {} }), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, {}, { mode: 'child' }), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, {}, { alwaysActive: false }), scope)).toBe(false)
++    })
++    it('needs both flags on the request preset and its stored mirror and a resolved index', () => {
++        const on = { argonStableLoreBeforeHistory: true, argonStableLoreSettingTier: true }
++        expect(isArgonSettingTierEnabled(on, on, 3)).toBe(true)
++        expect(isArgonSettingTierEnabled({ argonStableLoreBeforeHistory: true }, on, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled({ ...on, argonStableLoreSettingTier: false }, on, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, { argonStableLoreBeforeHistory: true }, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, undefined, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled({ argonStableLoreSettingTier: true }, on, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, { argonStableLoreSettingTier: true }, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, on, -1)).toBe(false)
++    })
++})
++
++describe('Stage A layered placement', () => {
++    const p = (content: string, extra = {}) => ({ role: 'system', content, ...extra })
++    // Mirrors the caller's header join: non-empty moved prompts, '\n\n', then the original header.
++    const header = (moved: { content: string }[]) => moved.filter(x => x.content.trim()).map(x => x.content).join('\n\n') + '\n\n' + 'header fixture'
++    const remainingOf = <T>(original: T[], chosen: T[]) => original.filter(x => !new Set(chosen).has(x))
++    const same = <T>(actual: T[], expected: T[]) => {
++        expect(actual.length).toBe(expected.length)
++        actual.forEach((x, i) => expect(x).toBe(expected[i]))
++    }
++
++    it('gives the ver7 result when the new flag is off (no tier 1 candidates)', () => {
++        const s = p('setting fixture'), a = p('fixed a'), v = p('variable'), b = p('fixed b')
++        const original = [s, a, v, b]
++        expect(canPrependArgonLore(original, [a, b])).toBe(true)
++        same(chooseArgonStableLore(original, [a, b], []), [a, b])
++        same(remainingOf(original, [a, b]), [s, v])
++    })
++    it('puts tier 1 after tier 0 and keeps the tier 0 prefix byte-identical', () => {
++        const s1 = p('setting one'), a = p('fixed a'), v = p('variable'), s2 = p('setting two'), b = p('fixed b')
++        const original = [s1, a, v, s2, b]
++        const chosen = chooseArgonStableLore(original, [a, b], [s1, s2])
++        same(chosen, [a, b, s1, s2])
++        const ver7Prefix = header([a, b]).slice(0, -'header fixture'.length)
++        expect(header(chosen).startsWith(ver7Prefix)).toBe(true)
++        expect(header(chosen)).toBe('fixed a\n\nfixed b\n\nsetting one\n\nsetting two\n\nheader fixture')
++        same(remainingOf(original, chosen), [v])
++    })
++    it('falls back to tier 0 only when the combined set fails the safety check', () => {
++        // The first original prompt had its leading space trimmed; behind tier 0 it would become internal text.
++        const s = p(' setting fixture'), v = p('variable'), a = p('fixed a')
++        const original = [s, v, a]
++        expect(canPrependArgonLore(original, [a, s])).toBe(false)
++        same(chooseArgonStableLore(original, [a], [s]), [a])
++        same(remainingOf(original, [a]), [s, v])
++    })
++    it('moves nothing when tier 0 also fails', () => {
++        const v = p('variable'), a = p(' fixed a'), s = p('setting fixture')
++        same(chooseArgonStableLore([v, a, s], [a], [s]), [])
++    })
++    it('moves tier 1 alone when tier 0 is empty', () => {
++        const v = p('variable'), s = p('setting fixture')
++        same(chooseArgonStableLore([v, s], [], [s]), [s])
++        expect(header([s])).toBe('setting fixture\n\nheader fixture')
++        same(chooseArgonStableLore([s], [], [s]), [])
++    })
++    it('checks trim endpoints by original position for a reordered moved list', () => {
++        // The last original prompt had its trailing space trimmed; first in the header it would become internal text.
++        const s = p('setting fixture'), v = p('variable'), a = p('fixed a ')
++        expect(canPrependArgonLore([s, v, a], [a, s])).toBe(false)
++        same(chooseArgonStableLore([s, v, a], [a], [s]), [])
++        const b = p('fixed b'), c = p('fixed c')
++        expect(canPrependArgonLore([s, v, b, c], [b, c, s])).toBe(true)
++    })
++    it('rejects moved prompts that are duplicated or not in the original list', () => {
++        const a = p('fixed a'), v = p('variable')
++        expect(canPrependArgonLore([a, v], [a, a])).toBe(false)
++        expect(canPrependArgonLore([a, v], [p('fixed a')])).toBe(false)
++    })
++    it('uses tier 0 only when the stored preset mirror lacks the new flag', () => {
++        const request = { argonStableLoreBeforeHistory: true, argonStableLoreSettingTier: true }
++        const stored = { argonStableLoreBeforeHistory: true }
++        const s = p('setting fixture'), a = p('fixed a'), v = p('variable')
++        const tier1 = isArgonSettingTierEnabled(request, stored, 3) ? [s] : []
++        same(chooseArgonStableLore([s, a, v], [a], tier1), [a])
 +    })
 +})

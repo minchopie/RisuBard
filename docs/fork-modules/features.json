@@ -665,6 +665,7 @@
         "patchnote/0.9.103-ver5.md",
         "patchnote/0.9.103-ver6.md",
         "patchnote/0.9.103-ver7.md",
+        "patchnote/0.9.103-ver8.md",
         "docs/fork-modules/compat/v0.9.92/mobile-ui.patch",
         "docs/fork-modules/compat/v0.9.96/lore-lua.patch",
         "docs/fork-modules/compat/v0.9.86/storage-recovery.patch",
@@ -808,7 +809,7 @@
         {
           "module": "host-bridges",
           "path": "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
-          "sourceSha256": "0fecf22ea89b3398dfd1fb110263701a0423028106e896d357531dcbaad4edbb",
+          "sourceSha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571",
           "targetHosts": [
             {
               "path": "src/ts/characterUpdate.ts",

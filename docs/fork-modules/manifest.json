@@ -3283,9 +3283,9 @@
       "path": "src/ts/process/prompt.ts",
       "module": "host-bridges",
       "kind": "hosts",
-      "sha256": "3d660e043a887f739e4cff14c233ed817b598bb598012949c4a89b2ef300993d",
-      "contentSha256": "3d660e043a887f739e4cff14c233ed817b598bb598012949c4a89b2ef300993d",
-      "bytes": 14668
+      "sha256": "c6c5ac69391cdbeba5991df402417da297d1bda147f6efc2369080d228f340d8",
+      "contentSha256": "c6c5ac69391cdbeba5991df402417da297d1bda147f6efc2369080d228f340d8",
+      "bytes": 14841
     },
     {
       "path": "src/ts/plugins/pluginData.ts",
@@ -4744,6 +4744,14 @@
       "bytes": 3400
     },
     {
+      "path": "patchnote/0.9.103-ver8.md",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "39fd947bedf0e85ef94c54bac0a8c6637a2de15846cc50e4e5b93d87135da719",
+      "contentSha256": "39fd947bedf0e85ef94c54bac0a8c6637a2de15846cc50e4e5b93d87135da719",
+      "bytes": 3878
+    },
+    {
       "path": "docs/fork-modules/compat/v0.9.92/mobile-ui.patch",
       "module": "history-docs",
       "kind": "files",
@@ -5603,7 +5611,7 @@
       ],
       "patch": {
         "path": "docs/fork-modules/patches/host-bridges.patch",
-        "sha256": "0fecf22ea89b3398dfd1fb110263701a0423028106e896d357531dcbaad4edbb"
+        "sha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571"
       }
     },
     {
@@ -5790,6 +5798,7 @@
         "patchnote/0.9.103-ver5.md",
         "patchnote/0.9.103-ver6.md",
         "patchnote/0.9.103-ver7.md",
+        "patchnote/0.9.103-ver8.md",
         "docs/fork-modules/compat/v0.9.92/mobile-ui.patch",
         "docs/fork-modules/compat/v0.9.96/lore-lua.patch",
         "docs/fork-modules/compat/v0.9.86/storage-recovery.patch",
@@ -5896,7 +5905,7 @@
     },
     {
       "path": "docs/fork-modules/features.json",
-      "sha256": "c5a3924fcee6c1d46fa122888da6aa4eb831e739df4d8097fe8ce3af880d3f8b"
+      "sha256": "38687a93a8fb86011c6720f691043a7e9ae706e29ea998549e0c37614c456e0d"
     },
     {
       "path": "scripts/fork-modules/cleanup-workdirs.mjs",
@@ -5974,7 +5983,7 @@
           "module": "distribution",
           "path": "docs/fork-modules/compat/v0.9.103/distribution.patch",
           "sourceSha256": "341f2501294c4fcba78c81b06d69a3abe2e3745ff308159367bae4a6b96cccb0",
-          "sha256": "d6863024d5bc68c7813967bd570db5a0a244abd296f14a052fe1819d119aea35"
+          "sha256": "898a27f7c3e72671445fa1ea9bbc2900427b34b585c18bb9c23b37cbb9be13ad"
         },
         {
           "module": "lore-lua",
@@ -5985,7 +5994,7 @@
         {
           "module": "host-bridges",
           "path": "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
-          "sourceSha256": "0fecf22ea89b3398dfd1fb110263701a0423028106e896d357531dcbaad4edbb",
+          "sourceSha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571",
           "targetHosts": [
             {
               "path": "src/ts/characterUpdate.ts",
@@ -6004,7 +6013,7 @@
               "sha256": "b33696b4dcffc8c1baad4493b261a0c650d199109592c3a57e8052cf9ef0284f"
             }
           ],
-          "sha256": "d8763df64cfe80b7e21746ad1529c26ac044ce702cebb58fb1a6464822a9d4e2"
+          "sha256": "9d5767de54050ec8b9f5ac85b13e7c41856617a56d80fa0b52ffc7f1815a69bc"
         },
         {
           "module": "file-export",
@@ -6022,7 +6031,7 @@
           "module": "transfer-sync",
           "path": "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
           "sourceSha256": "c123ae68d2a10d58681fd73a2f499ff6263ba1a5be1fee48123e311c6131e76e",
-          "sha256": "4e793d11fadceb8d7759e8316718ef4f1c7a83b85a7f998269499c8530af1147"
+          "sha256": "0b7e5e8da9d9ca183fe189d99d65df305c78d7a266129029a9c7c052a9271be5"
         }
       ],
       "payloadTargets": {
