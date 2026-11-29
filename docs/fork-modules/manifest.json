@@ -4736,6 +4736,14 @@
       "bytes": 1612
     },
     {
+      "path": "patchnote/0.9.103-ver7.md",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "df1e2dff3d0e1d5de4a70c9a04e5a6427dbe7d1c2c27bbb6496efccd9d2db822",
+      "contentSha256": "df1e2dff3d0e1d5de4a70c9a04e5a6427dbe7d1c2c27bbb6496efccd9d2db822",
+      "bytes": 3400
+    },
+    {
       "path": "docs/fork-modules/compat/v0.9.92/mobile-ui.patch",
       "module": "history-docs",
       "kind": "files",
@@ -5781,6 +5789,7 @@
         "patchnote/0.9.103-ver4.md",
         "patchnote/0.9.103-ver5.md",
         "patchnote/0.9.103-ver6.md",
+        "patchnote/0.9.103-ver7.md",
         "docs/fork-modules/compat/v0.9.92/mobile-ui.patch",
         "docs/fork-modules/compat/v0.9.96/lore-lua.patch",
         "docs/fork-modules/compat/v0.9.86/storage-recovery.patch",
@@ -5887,7 +5896,7 @@
     },
     {
       "path": "docs/fork-modules/features.json",
-      "sha256": "c1cb4972966a291a7505002ee746c7841633c8f15d3c5b842a04cf23424451fe"
+      "sha256": "c5a3924fcee6c1d46fa122888da6aa4eb831e739df4d8097fe8ce3af880d3f8b"
     },
     {
       "path": "scripts/fork-modules/cleanup-workdirs.mjs",
@@ -5965,7 +5974,7 @@
           "module": "distribution",
           "path": "docs/fork-modules/compat/v0.9.103/distribution.patch",
           "sourceSha256": "341f2501294c4fcba78c81b06d69a3abe2e3745ff308159367bae4a6b96cccb0",
-          "sha256": "a071152cf662040714be5773648aeae9bc8d74f81e4b266288fd5fbc7503b707"
+          "sha256": "d6863024d5bc68c7813967bd570db5a0a244abd296f14a052fe1819d119aea35"
         },
         {
           "module": "lore-lua",
