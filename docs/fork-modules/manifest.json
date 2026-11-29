@@ -3280,6 +3280,14 @@
       "bytes": 7336
     },
     {
+      "path": "src/ts/process/prompt.ts",
+      "module": "host-bridges",
+      "kind": "hosts",
+      "sha256": "3d660e043a887f739e4cff14c233ed817b598bb598012949c4a89b2ef300993d",
+      "contentSha256": "3d660e043a887f739e4cff14c233ed817b598bb598012949c4a89b2ef300993d",
+      "bytes": 14668
+    },
+    {
       "path": "src/ts/plugins/pluginData.ts",
       "module": "host-bridges",
       "kind": "files",
@@ -4760,6 +4768,14 @@
       "bytes": 60573
     },
     {
+      "path": "docs/fork-modules/compat/v0.9.92/transfer-sync.patch",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "4c9ea13a435ee360bddd64ae7d1ef70e92f762ffe5d70ea90dc32fc40a71451e",
+      "contentSha256": "4c9ea13a435ee360bddd64ae7d1ef70e92f762ffe5d70ea90dc32fc40a71451e",
+      "bytes": 14092
+    },
+    {
       "path": "server/node/app-update/bootstrap.cjs",
       "module": "app-update",
       "kind": "files",
@@ -5569,7 +5585,8 @@
         "src/ts/plugins/plugins.svelte.ts",
         "src/ts/plugins/apiV3/v3.svelte.ts",
         "src/ts/plugins/apiV3/factory.ts",
-        "src/ts/plugins/apiV3/factory.test.ts"
+        "src/ts/plugins/apiV3/factory.test.ts",
+        "src/ts/process/prompt.ts"
       ],
       "files": [
         "src/ts/plugins/pluginData.ts",
@@ -5578,7 +5595,7 @@
       ],
       "patch": {
         "path": "docs/fork-modules/patches/host-bridges.patch",
-        "sha256": "ed02d0f02fc9d2f52461061655838d34c253e4125d8808ca38d00b62649f5d86"
+        "sha256": "0fecf22ea89b3398dfd1fb110263701a0423028106e896d357531dcbaad4edbb"
       }
     },
     {
@@ -5767,7 +5784,8 @@
         "docs/fork-modules/compat/v0.9.92/mobile-ui.patch",
         "docs/fork-modules/compat/v0.9.96/lore-lua.patch",
         "docs/fork-modules/compat/v0.9.86/storage-recovery.patch",
-        "docs/fork-modules/compat/v0.9.102/host-bridges.patch"
+        "docs/fork-modules/compat/v0.9.102/host-bridges.patch",
+        "docs/fork-modules/compat/v0.9.92/transfer-sync.patch"
       ],
       "patch": null
     },
@@ -5869,7 +5887,7 @@
     },
     {
       "path": "docs/fork-modules/features.json",
-      "sha256": "764ad10810db402626ce70705bdd71f3c38ad798b3e987667d682a4c011be6aa"
+      "sha256": "c1cb4972966a291a7505002ee746c7841633c8f15d3c5b842a04cf23424451fe"
     },
     {
       "path": "scripts/fork-modules/cleanup-workdirs.mjs",
@@ -5958,7 +5976,7 @@
         {
           "module": "host-bridges",
           "path": "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
-          "sourceSha256": "ed02d0f02fc9d2f52461061655838d34c253e4125d8808ca38d00b62649f5d86",
+          "sourceSha256": "0fecf22ea89b3398dfd1fb110263701a0423028106e896d357531dcbaad4edbb",
           "targetHosts": [
             {
               "path": "src/ts/characterUpdate.ts",
@@ -5967,9 +5985,17 @@
             {
               "path": "src/ts/characterUpdateFlow.svelte.ts",
               "sha256": "baff2c80efd57738f36b1c7e1a25d1460ef1d072bc55f7546c3696dd5910e931"
+            },
+            {
+              "path": "src/ts/process/lorebookStablePrefix.ts",
+              "sha256": "1ba0953b58bd9cb937f13b3d13f22007242eb14a7e37d29892c3fc7123159425"
+            },
+            {
+              "path": "src/ts/process/lorebookStablePrefix.test.ts",
+              "sha256": "b33696b4dcffc8c1baad4493b261a0c650d199109592c3a57e8052cf9ef0284f"
             }
           ],
-          "sha256": "466da523408d64c1647e3d82c33be245b26f0d6671bb29710f8e13a0bef7a77a"
+          "sha256": "d8763df64cfe80b7e21746ad1529c26ac044ce702cebb58fb1a6464822a9d4e2"
         },
         {
           "module": "file-export",
@@ -5985,9 +6011,9 @@
         },
         {
           "module": "transfer-sync",
-          "path": "docs/fork-modules/compat/v0.9.92/transfer-sync.patch",
+          "path": "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
           "sourceSha256": "c123ae68d2a10d58681fd73a2f499ff6263ba1a5be1fee48123e311c6131e76e",
-          "sha256": "4c9ea13a435ee360bddd64ae7d1ef70e92f762ffe5d70ea90dc32fc40a71451e"
+          "sha256": "4e793d11fadceb8d7759e8316718ef4f1c7a83b85a7f998269499c8530af1147"
         }
       ],
       "payloadTargets": {
@@ -6110,7 +6136,8 @@
           "runCurrentStoryTimeBackfill",
           "PROVIDER_OUTAGE_CATEGORIES",
           "!PROVIDER_OUTAGE_CATEGORIES.has(canonicalFailureCategory(error))",
-          "const stableLoreIndex = requestSettings.loreAlwaysActiveBeforeChat"
+          "requestSettings.loreAlwaysActiveBeforeChat",
+          "? resolveStableLoreIndex(promptTemplate)"
         ],
         "server/node/risubard-memory-runtime.cjs": [
           "setWikiDocumentGrade",

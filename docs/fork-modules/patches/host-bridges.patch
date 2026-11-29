@@ -701,6 +701,18 @@ index 622b624..739a5d4 100644
              },
              setItem: (key: string, value: string) => {
                  const db = getDatabase();
+diff --git a/src/ts/process/prompt.ts b/src/ts/process/prompt.ts
+index d7a4332..e4516c4 100644
+--- a/src/ts/process/prompt.ts
++++ b/src/ts/process/prompt.ts
+@@ -12,6 +12,7 @@ export type PromptSettings = {
+     sendChatAsSystem: boolean
+     sendName: boolean
+     utilOverride: boolean
++    argonStableLoreBeforeHistory?: boolean
+     customChainOfThought?: boolean
+     maxThoughtTagDepth?: number
+     trimStartNewChat?: boolean
 diff --git a/src/ts/storage/nodeStorage.ts b/src/ts/storage/nodeStorage.ts
 index baa1568..5f76797 100644
 --- a/src/ts/storage/nodeStorage.ts

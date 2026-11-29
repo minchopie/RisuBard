@@ -12,6 +12,7 @@ export type PromptSettings = {
     sendChatAsSystem: boolean
     sendName: boolean
     utilOverride: boolean
+    argonStableLoreBeforeHistory?: boolean
     customChainOfThought?: boolean
     maxThoughtTagDepth?: number
     trimStartNewChat?: boolean
