@@ -3184,6 +3184,14 @@
       "bytes": 1570
     },
     {
+      "path": "server/node/portable-update-env.test.ts",
+      "module": "distribution",
+      "kind": "files",
+      "sha256": "21a95d89e54907f8afe12e2ff5542c9f026c07f53a7958359c26dfd97ac505f2",
+      "contentSha256": "21a95d89e54907f8afe12e2ff5542c9f026c07f53a7958359c26dfd97ac505f2",
+      "bytes": 3306
+    },
+    {
       "path": "server/node/server.cjs",
       "module": "host-bridges",
       "kind": "hosts",
@@ -3310,6 +3318,14 @@
       "sha256": "758168bafae4934587e240c2603de456a08ebf147a62c917156adb507ac2ac28",
       "contentSha256": "758168bafae4934587e240c2603de456a08ebf147a62c917156adb507ac2ac28",
       "bytes": 2219
+    },
+    {
+      "path": "server/node/server-shutdown-guard.test.ts",
+      "module": "host-bridges",
+      "kind": "files",
+      "sha256": "68e8a0c99290470443f82638a72e7bbb3a6cd30effad0d35cde11422d3738c5a",
+      "contentSha256": "68e8a0c99290470443f82638a72e7bbb3a6cd30effad0d35cde11422d3738c5a",
+      "bytes": 7054
     },
     {
       "path": "docs/feature-port/ANDROID-16K-WARNING-20261017.md",
@@ -4792,6 +4808,70 @@
       "bytes": 14092
     },
     {
+      "path": "docs/fork-modules/WEEKLY-20261202.md",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "96b084330f7aa6e541f7f79e24e84945006ef3b08804790d7490ba7d088861b3",
+      "contentSha256": "96b084330f7aa6e541f7f79e24e84945006ef3b08804790d7490ba7d088861b3",
+      "bytes": 11307
+    },
+    {
+      "path": "patchnote/1.0.2-ver1.md",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "b30bb96f2428dc3eba8d4c65105daa825c7258b73d96d7383142ec07e588cab5",
+      "contentSha256": "b30bb96f2428dc3eba8d4c65105daa825c7258b73d96d7383142ec07e588cab5",
+      "bytes": 4761
+    },
+    {
+      "path": "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "c2872f6809d0696a87bc628e244ec5ab765980dc1298b12dde80e9125606f0eb",
+      "contentSha256": "c2872f6809d0696a87bc628e244ec5ab765980dc1298b12dde80e9125606f0eb",
+      "bytes": 67468
+    },
+    {
+      "path": "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "0b7e5e8da9d9ca183fe189d99d65df305c78d7a266129029a9c7c052a9271be5",
+      "contentSha256": "0b7e5e8da9d9ca183fe189d99d65df305c78d7a266129029a9c7c052a9271be5",
+      "bytes": 20215
+    },
+    {
+      "path": "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "f66d1e9aee0d80ea81824089c9e51bb1d35bb907f868c668a5b9e3b74fde62b3",
+      "contentSha256": "f66d1e9aee0d80ea81824089c9e51bb1d35bb907f868c668a5b9e3b74fde62b3",
+      "bytes": 60981
+    },
+    {
+      "path": "docs/fork-modules/compat/v0.9.103/distribution.patch",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "898a27f7c3e72671445fa1ea9bbc2900427b34b585c18bb9c23b37cbb9be13ad",
+      "contentSha256": "898a27f7c3e72671445fa1ea9bbc2900427b34b585c18bb9c23b37cbb9be13ad",
+      "bytes": 13503
+    },
+    {
+      "path": "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "9d5767de54050ec8b9f5ac85b13e7c41856617a56d80fa0b52ffc7f1815a69bc",
+      "contentSha256": "9d5767de54050ec8b9f5ac85b13e7c41856617a56d80fa0b52ffc7f1815a69bc",
+      "bytes": 85418
+    },
+    {
+      "path": "docs/fork-modules/compat/v0.9.102/bardwiki-cache-prefix.patch",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "0a811bf166556097df7e9d538a7041597bfc374e60f3fcfbdc134254fe877dd0",
+      "contentSha256": "0a811bf166556097df7e9d538a7041597bfc374e60f3fcfbdc134254fe877dd0",
+      "bytes": 122566
+    },
+    {
       "path": "server/node/app-update/bootstrap.cjs",
       "module": "app-update",
       "kind": "files",
@@ -5579,7 +5659,8 @@
         "patchnote/0.9.103.md",
         "patchnote/0.9.104.md",
         "patchnote/0.9.105.md",
-        "patchnote/0.9.106.md"
+        "patchnote/0.9.106.md",
+        "server/node/portable-update-env.test.ts"
       ],
       "patch": {
         "path": "docs/fork-modules/patches/distribution.patch",
@@ -5607,7 +5688,8 @@
       "files": [
         "src/ts/plugins/pluginData.ts",
         "src/ts/plugins/pluginData.svelte.test.ts",
-        "src/ts/plugins/pluginReadPaths.svelte.test.ts"
+        "src/ts/plugins/pluginReadPaths.svelte.test.ts",
+        "server/node/server-shutdown-guard.test.ts"
       ],
       "patch": {
         "path": "docs/fork-modules/patches/host-bridges.patch",
@@ -5803,7 +5885,15 @@
         "docs/fork-modules/compat/v0.9.96/lore-lua.patch",
         "docs/fork-modules/compat/v0.9.86/storage-recovery.patch",
         "docs/fork-modules/compat/v0.9.102/host-bridges.patch",
-        "docs/fork-modules/compat/v0.9.92/transfer-sync.patch"
+        "docs/fork-modules/compat/v0.9.92/transfer-sync.patch",
+        "docs/fork-modules/WEEKLY-20261202.md",
+        "patchnote/1.0.2-ver1.md",
+        "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
+        "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
+        "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
+        "docs/fork-modules/compat/v0.9.103/distribution.patch",
+        "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
+        "docs/fork-modules/compat/v0.9.102/bardwiki-cache-prefix.patch"
       ],
       "patch": null
     },
@@ -5905,7 +5995,7 @@
     },
     {
       "path": "docs/fork-modules/features.json",
-      "sha256": "38687a93a8fb86011c6720f691043a7e9ae706e29ea998549e0c37614c456e0d"
+      "sha256": "6af1f3d97cab695af00d0f9a02b3a2161b049a90ead1c6c95f8d0ba111f5bb74"
     },
     {
       "path": "scripts/fork-modules/cleanup-workdirs.mjs",
@@ -5938,20 +6028,20 @@
   ],
   "compatibility": [
     {
-      "tag": "v0.9.103",
-      "targetSha": "ee433e905f711704f2175b6f92c877d7d48a3af9",
+      "tag": "v1.0.2",
+      "targetSha": "93bc0ead326802e45b2536797c4453c09298f19c",
       "patches": [
         {
           "module": "transfer-integration",
-          "path": "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/transfer-integration.patch",
           "sourceSha256": "f629bd265e9e60abacd8ca8fe9902036e3d45eef9f0fb6a1d195f930663566df",
-          "sha256": "c2872f6809d0696a87bc628e244ec5ab765980dc1298b12dde80e9125606f0eb"
+          "sha256": "ef0b0981e7e2b000f3232ee748db812d81b0b03d78c4aeb489e61144c5a98eea"
         },
         {
           "module": "mobile-ui",
-          "path": "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/mobile-ui.patch",
           "sourceSha256": "dacee44dbd0834526e87a5a8678146a856ee4e61b4d9a03dc14c266643a65d2b",
-          "sha256": "f66d1e9aee0d80ea81824089c9e51bb1d35bb907f868c668a5b9e3b74fde62b3"
+          "sha256": "82d552206e0242eeb7a45fecaf7f527fa7913f5e7be93dbb90dfcce4c5bb47db"
         },
         {
           "module": "model-compat",
@@ -5981,9 +6071,9 @@
         },
         {
           "module": "distribution",
-          "path": "docs/fork-modules/compat/v0.9.103/distribution.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/distribution.patch",
           "sourceSha256": "341f2501294c4fcba78c81b06d69a3abe2e3745ff308159367bae4a6b96cccb0",
-          "sha256": "898a27f7c3e72671445fa1ea9bbc2900427b34b585c18bb9c23b37cbb9be13ad"
+          "sha256": "4d2b41b7787438d453f37006d07edc221e6986288928d9e514e8c082601a2d11"
         },
         {
           "module": "lore-lua",
@@ -5993,7 +6083,7 @@
         },
         {
           "module": "host-bridges",
-          "path": "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/host-bridges.patch",
           "sourceSha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571",
           "targetHosts": [
             {
@@ -6013,7 +6103,7 @@
               "sha256": "b33696b4dcffc8c1baad4493b261a0c650d199109592c3a57e8052cf9ef0284f"
             }
           ],
-          "sha256": "9d5767de54050ec8b9f5ac85b13e7c41856617a56d80fa0b52ffc7f1815a69bc"
+          "sha256": "af3b6df38b526599781827d45cfe0b2bbeb2b8948fbf40c6fbd6305d0b527b89"
         },
         {
           "module": "file-export",
@@ -6023,15 +6113,15 @@
         },
         {
           "module": "bardwiki-cache-prefix",
-          "path": "docs/fork-modules/compat/v0.9.102/bardwiki-cache-prefix.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/bardwiki-cache-prefix.patch",
           "sourceSha256": "04577c8b96987125dc060a7d7def4c766c5bd4b687034f076600b67b3a8f1108",
-          "sha256": "0a811bf166556097df7e9d538a7041597bfc374e60f3fcfbdc134254fe877dd0"
+          "sha256": "af1d24f12a6062a564d5164dbde1a7957d0573e44bebe81d8d6e37a83388fad0"
         },
         {
           "module": "transfer-sync",
-          "path": "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/transfer-sync.patch",
           "sourceSha256": "c123ae68d2a10d58681fd73a2f499ff6263ba1a5be1fee48123e311c6131e76e",
-          "sha256": "0b7e5e8da9d9ca183fe189d99d65df305c78d7a266129029a9c7c052a9271be5"
+          "sha256": "5cd99476dbf7e2d0d9b7f50adeee3c3dec4ae8ca23b16966f9e11fcde775346f"
         }
       ],
       "payloadTargets": {
@@ -6066,7 +6156,9 @@
         "patchnote/0.9.100.md": "docs/fork-modules/history/patchnote/0.9.100.md",
         "patchnote/0.9.101.md": "docs/fork-modules/history/patchnote/0.9.101.md",
         "patchnote/0.9.102.md": "docs/fork-modules/history/patchnote/0.9.102.md",
-        "patchnote/0.9.103.md": "docs/fork-modules/history/patchnote/0.9.103.md"
+        "patchnote/0.9.103.md": "docs/fork-modules/history/patchnote/0.9.103.md",
+        "patchnote/0.9.104.md": "docs/fork-modules/history/patchnote/0.9.104.md",
+        "patchnote/0.9.105.md": "docs/fork-modules/history/patchnote/0.9.105.md"
       },
       "probes": {
         "server/node/server.cjs": [
@@ -6081,7 +6173,10 @@
           "const { cleanupTrash, retentionDays } = require('./trash-cleanup.cjs');",
           "cleanupTrash(savePath, { days: retentionDays(), logger })",
           "process.env.RISUBARD_HOST",
-          "other devices on the network can open RisuBard and use its saved API keys."
+          "other devices on the network can open RisuBard and use its saved API keys.",
+          "app.post('/api/shutdown-from-browser', async (req, res) => {",
+          "if (!loopback || !isLoopbackHostname(originHost)) {",
+          "body.checksumMismatch = {"
         ],
         "src/ts/plugins/plugins.svelte.ts": [
           "$state.snapshot(value)"
@@ -6092,7 +6187,8 @@
         "server/node/risubard-memory-analysis.ts": [
           "trailingMessagesField(canonicalTrailingMessages)",
           "cardUpkeep.size > 0",
-          "document.type === 'event'"
+          "document.type === 'event'",
+          "Never write relative time words that go stale in canonical entries"
         ],
         "src/lang/help.ko.ts": [
           "리랭커 API(Cohere 방식 /rerank)"
@@ -6112,7 +6208,9 @@
         "src/lib/ChatScreens/Chat.svelte": [
           "onsubmitcapture={handleFormTriggerWithin}",
           "mobileMessageActionsInline",
-          "data-skin-part=\"message-card\""
+          "data-skin-part=\"message-card\"",
+          "reloadKey={",
+          "getInlineEditor()?.handleClick(event)"
         ],
         "src/ts/viewportHeight.ts": [
           "'focusout'",
@@ -6130,7 +6228,9 @@
           "showSaveLoadToolbar",
           "onPreviousPage={() => selectChatPage(chatBounds.page - 1)}",
           "[contain:layout]",
-          "<SideBarArrow />"
+          "<SideBarArrow />",
+          "startBgmDjTurn",
+          "PauseIcon } from \"@lucide/svelte\""
         ],
         "server/node/file-kv.cjs": [
           "convertToAssetStore",
@@ -6155,7 +6255,10 @@
           "PROVIDER_OUTAGE_CATEGORIES",
           "!PROVIDER_OUTAGE_CATEGORIES.has(canonicalFailureCategory(error))",
           "requestSettings.loreAlwaysActiveBeforeChat",
-          "? resolveStableLoreIndex(promptTemplate)"
+          "? resolveStableLoreIndex(promptTemplate)",
+          "import { emitGenerationOutputStart } from \"./generationEvents\";",
+          "import { selectFirstMessageSource } from \"./firstMessage\";",
+          "shouldKeepLatestReply"
         ],
         "server/node/risubard-memory-runtime.cjs": [
           "setWikiDocumentGrade",
@@ -6216,6 +6319,22 @@
         ],
         "server/node/asset-store.cjs": [
           "if (!parsed || !has(key)) return null;"
+        ],
+        "src/lib/ChatScreens/ChatBody.svelte": [
+          "reloadKey?: string",
+          "reloadKey = '',"
+        ],
+        "src/lib/ChatScreens/retainedChatHtml.ts": [
+          "captureScrolledDescendants(node)",
+          "data-inline-run",
+          "live.checked = nextChecked"
+        ],
+        "server/node/file-store.cjs": [
+          "function refreshChecksum(root, relativePath) {",
+          "    refreshChecksum,"
+        ],
+        "server/node/portable-update.cjs": [
+          "async function startAndVerifyWindows(root, env = process.env, timeoutMs = 60000, log = () => {}) {"
         ]
       }
     }

@@ -454,7 +454,8 @@
         "patchnote/0.9.103.md",
         "patchnote/0.9.104.md",
         "patchnote/0.9.105.md",
-        "patchnote/0.9.106.md"
+        "patchnote/0.9.106.md",
+        "server/node/portable-update-env.test.ts"
       ]
     },
     {
@@ -478,7 +479,8 @@
       "files": [
         "src/ts/plugins/pluginData.ts",
         "src/ts/plugins/pluginData.svelte.test.ts",
-        "src/ts/plugins/pluginReadPaths.svelte.test.ts"
+        "src/ts/plugins/pluginReadPaths.svelte.test.ts",
+        "server/node/server-shutdown-guard.test.ts"
       ]
     },
     {
@@ -670,7 +672,15 @@
         "docs/fork-modules/compat/v0.9.96/lore-lua.patch",
         "docs/fork-modules/compat/v0.9.86/storage-recovery.patch",
         "docs/fork-modules/compat/v0.9.102/host-bridges.patch",
-        "docs/fork-modules/compat/v0.9.92/transfer-sync.patch"
+        "docs/fork-modules/compat/v0.9.92/transfer-sync.patch",
+        "docs/fork-modules/WEEKLY-20261202.md",
+        "patchnote/1.0.2-ver1.md",
+        "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
+        "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
+        "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
+        "docs/fork-modules/compat/v0.9.103/distribution.patch",
+        "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
+        "docs/fork-modules/compat/v0.9.102/bardwiki-cache-prefix.patch"
       ]
     },
     {
@@ -759,17 +769,17 @@
   "notes": "All modules assemble together; shared host bridges depend on the feature layers. No runtime toggle or automatic deployment.",
   "compatibility": [
     {
-      "tag": "v0.9.103",
-      "targetSha": "ee433e905f711704f2175b6f92c877d7d48a3af9",
+      "tag": "v1.0.2",
+      "targetSha": "93bc0ead326802e45b2536797c4453c09298f19c",
       "patches": [
         {
           "module": "transfer-integration",
-          "path": "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/transfer-integration.patch",
           "sourceSha256": "f629bd265e9e60abacd8ca8fe9902036e3d45eef9f0fb6a1d195f930663566df"
         },
         {
           "module": "mobile-ui",
-          "path": "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/mobile-ui.patch",
           "sourceSha256": "dacee44dbd0834526e87a5a8678146a856ee4e61b4d9a03dc14c266643a65d2b"
         },
         {
@@ -798,7 +808,7 @@
         },
         {
           "module": "distribution",
-          "path": "docs/fork-modules/compat/v0.9.103/distribution.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/distribution.patch",
           "sourceSha256": "341f2501294c4fcba78c81b06d69a3abe2e3745ff308159367bae4a6b96cccb0"
         },
         {
@@ -808,7 +818,7 @@
         },
         {
           "module": "host-bridges",
-          "path": "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/host-bridges.patch",
           "sourceSha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571",
           "targetHosts": [
             {
@@ -836,12 +846,12 @@
         },
         {
           "module": "bardwiki-cache-prefix",
-          "path": "docs/fork-modules/compat/v0.9.102/bardwiki-cache-prefix.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/bardwiki-cache-prefix.patch",
           "sourceSha256": "04577c8b96987125dc060a7d7def4c766c5bd4b687034f076600b67b3a8f1108"
         },
         {
           "module": "transfer-sync",
-          "path": "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
+          "path": "docs/fork-modules/compat/v1.0.2/transfer-sync.patch",
           "sourceSha256": "c123ae68d2a10d58681fd73a2f499ff6263ba1a5be1fee48123e311c6131e76e"
         }
       ],
@@ -877,7 +887,9 @@
         "patchnote/0.9.100.md": "docs/fork-modules/history/patchnote/0.9.100.md",
         "patchnote/0.9.101.md": "docs/fork-modules/history/patchnote/0.9.101.md",
         "patchnote/0.9.102.md": "docs/fork-modules/history/patchnote/0.9.102.md",
-        "patchnote/0.9.103.md": "docs/fork-modules/history/patchnote/0.9.103.md"
+        "patchnote/0.9.103.md": "docs/fork-modules/history/patchnote/0.9.103.md",
+        "patchnote/0.9.104.md": "docs/fork-modules/history/patchnote/0.9.104.md",
+        "patchnote/0.9.105.md": "docs/fork-modules/history/patchnote/0.9.105.md"
       },
       "probes": {
         "server/node/server.cjs": [
@@ -892,7 +904,10 @@
           "const { cleanupTrash, retentionDays } = require('./trash-cleanup.cjs');",
           "cleanupTrash(savePath, { days: retentionDays(), logger })",
           "process.env.RISUBARD_HOST",
-          "other devices on the network can open RisuBard and use its saved API keys."
+          "other devices on the network can open RisuBard and use its saved API keys.",
+          "app.post('/api/shutdown-from-browser', async (req, res) => {",
+          "if (!loopback || !isLoopbackHostname(originHost)) {",
+          "body.checksumMismatch = {"
         ],
         "src/ts/plugins/plugins.svelte.ts": [
           "$state.snapshot(value)"
@@ -903,7 +918,8 @@
         "server/node/risubard-memory-analysis.ts": [
           "trailingMessagesField(canonicalTrailingMessages)",
           "cardUpkeep.size > 0",
-          "document.type === 'event'"
+          "document.type === 'event'",
+          "Never write relative time words that go stale in canonical entries"
         ],
         "src/lang/help.ko.ts": [
           "리랭커 API(Cohere 방식 /rerank)"
@@ -923,7 +939,9 @@
         "src/lib/ChatScreens/Chat.svelte": [
           "onsubmitcapture={handleFormTriggerWithin}",
           "mobileMessageActionsInline",
-          "data-skin-part=\"message-card\""
+          "data-skin-part=\"message-card\"",
+          "reloadKey={",
+          "getInlineEditor()?.handleClick(event)"
         ],
         "src/ts/viewportHeight.ts": [
           "'focusout'",
@@ -941,7 +959,9 @@
           "showSaveLoadToolbar",
           "onPreviousPage={() => selectChatPage(chatBounds.page - 1)}",
           "[contain:layout]",
-          "<SideBarArrow />"
+          "<SideBarArrow />",
+          "startBgmDjTurn",
+          "PauseIcon } from \"@lucide/svelte\""
         ],
         "server/node/file-kv.cjs": [
           "convertToAssetStore",
@@ -966,7 +986,10 @@
           "PROVIDER_OUTAGE_CATEGORIES",
           "!PROVIDER_OUTAGE_CATEGORIES.has(canonicalFailureCategory(error))",
           "requestSettings.loreAlwaysActiveBeforeChat",
-          "? resolveStableLoreIndex(promptTemplate)"
+          "? resolveStableLoreIndex(promptTemplate)",
+          "import { emitGenerationOutputStart } from \"./generationEvents\";",
+          "import { selectFirstMessageSource } from \"./firstMessage\";",
+          "shouldKeepLatestReply"
         ],
         "server/node/risubard-memory-runtime.cjs": [
           "setWikiDocumentGrade",
@@ -1027,6 +1050,22 @@
         ],
         "server/node/asset-store.cjs": [
           "if (!parsed || !has(key)) return null;"
+        ],
+        "src/lib/ChatScreens/ChatBody.svelte": [
+          "reloadKey?: string",
+          "reloadKey = '',"
+        ],
+        "src/lib/ChatScreens/retainedChatHtml.ts": [
+          "captureScrolledDescendants(node)",
+          "data-inline-run",
+          "live.checked = nextChecked"
+        ],
+        "server/node/file-store.cjs": [
+          "function refreshChecksum(root, relativePath) {",
+          "    refreshChecksum,"
+        ],
+        "server/node/portable-update.cjs": [
+          "async function startAndVerifyWindows(root, env = process.env, timeoutMs = 60000, log = () => {}) {"
         ]
       }
     }

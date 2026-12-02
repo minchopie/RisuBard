@@ -1,0 +1,1507 @@
+diff --git a/server/node/server.cjs b/server/node/server.cjs
+index 832a808..d78beff 100644
+--- a/server/node/server.cjs
++++ b/server/node/server.cjs
+@@ -1,3 +1,4 @@
++if (require('./app-update/bootstrap.cjs').start(__filename)) return;
+ const express = require('express');
+ const { validatePackage, stageWindowsUpdate, restoreEntries } = require('./portable-update.cjs');
+ const app = express();
+@@ -23,7 +24,7 @@ const Vips = require('wasm-vips')
+ const { resolveDataRoot } = require('./data-root.cjs');
+ const { acquireDataRootLock } = require('./data-root-lock.cjs');
+ const processDataRoot = resolveDataRoot();
+-acquireDataRootLock(processDataRoot);
++if (!require('./app-update/bootstrap.cjs').ownsDataRoot(processDataRoot)) acquireDataRootLock(processDataRoot);
+ let _vipsPromise = null
+ const getVips = () => {
+     if (!_vipsPromise) {
+@@ -48,7 +49,7 @@ const upstreamPluginStorage = require('./upstream-plugin-storage.cjs');
+ const { createSaveObservation } = require('./save-observation.cjs');
+ const { createProjectionShadow } = require('./projection-shadow.cjs');
+ const { generateStorageDiagnosticReport } = require('./storage-diagnostic-report.cjs');
+-const { checksum: sha256Hex, commitTransaction, moveToTrash, observeWrites, refreshChecksum, resolveInside } = require('./file-store.cjs');
++const { atomicWriteFile, checksum: sha256Hex, commitTransaction, moveToTrash, observeWrites, refreshChecksum, resolveInside } = require('./file-store.cjs');
+ const { cleanupTrash, retentionDays } = require('./trash-cleanup.cjs');
+ const { createRuntimeMemoryService } = require('./risubard-memory-runtime.cjs');
+ const { openServerBrowser } = require('./open-server-browser.cjs');
+@@ -133,11 +134,23 @@ function computeDatabaseEtagFromObject(databaseObject) {
+ }
+ 
+ let storageOperationQueue = Promise.resolve();
+-function queueStorageOperation(operation) {
++let pendingCanonicalRecovery = null;
++function recoverFailedCanonicalTransaction() {
++    if (!pendingCanonicalRecovery) return;
++    const save = pendingCanonicalRecovery;
++    observeWrites(save, () => userDataRepository.recoverPendingTransactions());
++    save.settle();
++    pendingCanonicalRecovery = null;
++}
++compatibilityCache.setRecoveryHandler(() => {
++    if (pendingCanonicalRecovery) recoverFailedCanonicalTransaction();
++    else userDataRepository.recoverPendingTransactions();
++});
++function queueStorageOperation(operation, recover = true) {
+     const context = storageWriteContext.getStore();
+     const run = () => {
+         if (context?.writing) { playTransfer.assertWrite(context.req); nasSync.assertWrite(context.req); }
+-        return operation();
++        if (recover) recoverFailedCanonicalTransaction(); return operation();
+     };
+     const operationRun = storageOperationQueue.then(run, run);
+     storageOperationQueue = operationRun.catch(() => {});
+@@ -307,7 +320,8 @@ async function flushPendingDbWithinQueue(options = {}) {
+     if (check.pending) return;
+     if (await adoptSettledExternalProjection(false, check.revision)) return;
+     const trigger = options.deferCompatibility === true ? 'canonical-flush' : 'flush';
+-    if (saveTimers[DB_HEX_KEY]) {
++    // Failed debounced writes lose their timer but retain the acknowledged dirty cache.
++    if (saveTimers[DB_HEX_KEY] || liveFilesPendingWrites) {
+         clearTimeout(saveTimers[DB_HEX_KEY]);
+         delete saveTimers[DB_HEX_KEY];
+         if (dbCache[DB_HEX_KEY]) {
+@@ -319,6 +333,7 @@ async function flushPendingDbWithinQueue(options = {}) {
+             // No stripped cache but chat store has data — merge and persist directly
+             await persistChatStoreWithoutCache(trigger, { directCollection: directWriteTracker.take(DB_HEX_KEY) });
+         }
++        clearPersistFailure();
+         maybeCollectUnreferencedObjects();
+     }
+     if (options.materialize !== false) {
+@@ -386,7 +401,6 @@ function normalizeOrphanFolderIds(dbObj) {
+ }
+ 
+ async function decodeDatabaseWithPersistentChatIds(raw, options = {}) {
+-    const { runMaintenance = false, migrationResult = null } = options;
+     // Convert legacy REMOTE-block layouts to inline format before decoding.
+     // If migration ran it overwrote database.bin, so the caller's `raw` is
+     // stale and we re-read from KV. Idempotent on the no-op path.
+@@ -877,8 +891,6 @@ function elapsedMs(startedAt) {
+ }
+ 
+ async function persistChatStoreWithoutCache(trigger, observationContext = {}) {
+-    const raw = kvGet('database/database.bin');
+-    if (!raw) return;
+     const operationId = nodeCrypto.randomUUID();
+     const startedAt = performance.now();
+     const overlappingPersists = activeCompatibilityPersists;
+@@ -1295,11 +1307,17 @@ function persistCanonicalProjection(databaseObject, observationContext = {}) {
+             trigger,
+             plannedFiles: result.files,
+         })
+-        return result
++        return { ...result, acceptedRevision }
+     } catch (error) {
++        if (save && errorStage === 'transaction') {
++            // Finish the prepared journal before another save inspects partially published directories.
++            pendingCanonicalRecovery = save;
++            try { recoverFailedCanonicalTransaction() } catch {}
++        }
+         // A file changed by another program stopped the save. Accept what this
+         // save already wrote and leave that file pending, so the review opens.
+-        if (error?.code === 'CANONICAL_FILES_CHANGED' && errorStage === 'transaction' && save) {
++        if (save && ((error?.code === 'CANONICAL_FILES_CHANGED' && errorStage === 'transaction')
++            || ['character-assets', 'revision-accept'].includes(errorStage))) {
+             try { save.settle() } catch {}
+         }
+         const writeMeta = error?.canonicalWriteMeta
+@@ -1354,12 +1372,14 @@ function adoptExternallyChangedCanonicalProjection(liveOnly = false, scanned = n
+     } else if (fresh) {
+         liveFilesAdoption.changed = fresh
+         liveFilesAdoption.readyDb = null
++        liveFilesAdoption.readyRevision = null
+     }
+     if (!liveFilesAdoption.changed) {
+         liveFilesAdoption.changed = { database: userDataRepository.exportLegacyDatabase(), revision: userDataRepository.getProjectionRevision() }
+     }
+     const { changed, pending, baseline } = liveFilesAdoption
+     let fullDb = liveFilesAdoption.readyDb || normalizeJSON(changed.database)
++    let acceptedRevision = liveFilesAdoption.readyRevision || changed.revision
+     if (!liveFilesAdoption.readyDb && pending && baseline) {
+         const conflicts = []
+         fullDb = mergePendingLiveDatabase(pending, baseline, fullDb, conflicts)
+@@ -1367,12 +1387,25 @@ function adoptExternallyChangedCanonicalProjection(liveOnly = false, scanned = n
+             liveFilesAdoption.recovery = preserveLiveFileRecovery({ pending, baseline, conflicts, externalRevision: changed.revision })
+             liveFilesAdoption.recoverySaved = true
+         }
+-        persistCanonicalProjection(fullDb, { trigger: 'live-files-merge', externalRevision: changed.revision, adoptingLiveFiles: true })
++        const saved = persistCanonicalProjection(fullDb, { trigger: 'live-files-merge', externalRevision: changed.revision, adoptingLiveFiles: true })
++        acceptedRevision = saved.acceptedRevision
++        if (!acceptedRevision) {
++            const error = new Error('Canonical files changed during live file adoption')
++            error.code = 'CANONICAL_FILES_CHANGED'
++            throw error
++        }
+     } else if (!liveFilesAdoption.readyDb && liveFilesAdoption.reviewMerge) {
+         fullDb = liveFilesAdoption.reviewMerge
+-        persistCanonicalProjection(fullDb, { trigger: 'live-files-merge', externalRevision: changed.revision, adoptingLiveFiles: true })
++        const saved = persistCanonicalProjection(fullDb, { trigger: 'live-files-merge', externalRevision: changed.revision, adoptingLiveFiles: true })
++        acceptedRevision = saved.acceptedRevision
++        if (!acceptedRevision) {
++            const error = new Error('Canonical files changed during live file adoption')
++            error.code = 'CANONICAL_FILES_CHANGED'
++            throw error
++        }
+     }
+     liveFilesAdoption.readyDb = fullDb
++    liveFilesAdoption.readyRevision = acceptedRevision
+     if (saveTimers[DB_HEX_KEY]) {
+         clearTimeout(saveTimers[DB_HEX_KEY])
+         delete saveTimers[DB_HEX_KEY]
+@@ -1385,8 +1418,9 @@ function adoptExternallyChangedCanonicalProjection(liveOnly = false, scanned = n
+     dbCache[DB_HEX_KEY] = stripped
+     dbEtag = computeBufferEtag(encodeRisuSaveLegacyBuffer(stripped))
+     externallyAdoptedDbEtag = dbEtag
+-    canonicalProjectionSync.accept()
+-    liveCharacterFiles.accept(fullDb)
++    // Accept only the version loaded or saved above; later edits remain pending.
++    canonicalProjectionSync.accept(acceptedRevision)
++    liveCharacterFiles.accept(fullDb, acceptedRevision)
+     liveFileRecovery.complete()
+     liveFilesRecovery = liveFilesAdoption.recovery || null
+     // The next page load tells the user where the app state was kept.
+@@ -1608,7 +1642,7 @@ function stopTunnel() {
+ 
+ // ── Update check ─────────────────────────────────────────────────────────────
+ const UPDATE_CHECK_DISABLED = embedded.enabled || process.env.RISU_UPDATE_CHECK === 'false';
+-const GITHUB_REPO = 'rpaddict/RisuBard';
++const GITHUB_REPO = 'minchopie/RisuBard';
+ const UPDATE_CHECK_URL = process.env.RISU_UPDATE_URL || `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+ 
+ // Re-read on each call so non-portable updates (docker/git pull) without a
+@@ -1997,6 +2031,12 @@ async function fetchLatestRelease() {
+         if (res.status === 404) return null;
+         if (!res.ok) return null;
+         const data = releaseToUpdateInfo(await res.json(), currentVersion);
++        // Personal builds are X.Y.Z-verN; the earlier plain personal releases (0.9.91 … 0.9.106) are older than them.
++        // Same order as the NAS app patches (app-update/core.cjs newer).
++        if (data && /-ver\d+$/.test(String(currentVersion))) {
++            data.hasUpdate = require('./app-update/core.cjs').newer(data.latestVersion, String(currentVersion));
++            data.severity = data.hasUpdate ? 'optional' : 'none';
++        }
+         if (data?.hasUpdate) {
+             console.log(`[Update] New version available: v${data.latestVersion} (current: v${currentVersion}, ${data.severity})`);
+         }
+@@ -3137,7 +3177,7 @@ async function importBackupFromSource(dataSource, { maxBytes = 0, totalBytes = 0
+                 assetStoreDirectory: preparedKv.assetStoreDirectory,
+                 assetStoreKeys: preparedKv.assetStoreKeys,
+                 store: { reloadManifest, removeAssetStoreKeys },
+-                restoreId: `backup-${nodeCrypto.randomUUID()}`,
++                restoreId,
+             });
+             atomicRestorePublished = true;
+         } else {
+@@ -3672,6 +3712,26 @@ async function hubProxyFunc(req, res) {
+     }
+ }
+ 
++// 0.9.96-ver7: model requests this server is relaying right now (proxy POST/PUT/PATCH, and the model job streams a page is reading,
++// aux side requests included), for the settings 「서버 끄기」 switch (/api/server-shutdown). A job whose stream was read is remembered
++// until it ends, so one still running while its page reconnects counts too (recovery's listJobs('active') lists main jobs only); a job
++// is remembered from its creation answer already, before its first stream read.
++let relayedRequests = 0;
++const relayedJobs = new Set();
++app.use((req, res, next) => {
++    if (req.method === 'POST' && req.path === '/api/model-jobs') {
++        const send = res.send.bind(res);
++        res.send = body => { if (typeof body?.jobId === 'string') relayedJobs.add(body.jobId); return send(body); };
++        return next();
++    }
++    const streamedJob = /^\/api\/model-jobs\/([^/]+)\/stream$/.exec(req.path)?.[1];
++    if (!(req.method !== 'GET' && /^\/proxy2?$/.test(req.path)) && !streamedJob) return next();
++    if (streamedJob) relayedJobs.add(streamedJob);
++    relayedRequests++;
++    res.once('close', () => { relayedRequests--; });
++    next();
++});
++
+ app.get('/proxy', reverseProxyFunc_get);
+ app.get('/proxy2', reverseProxyFunc_get);
+ app.get('/hub-proxy/*', hubProxyFunc);
+@@ -3774,6 +3834,12 @@ modelJobs.registerRoutes(app, { auth: checkProxyAuth });
+ 
+ app.get('/api/test_auth', async(req, res) => {
+ 
++    // RisuBard: the owner turned the password off on this device (an empty file `__password_off` in the data folder),
++    // so the app opens without asking. Any device that can reach this server then gets in, like before a password was set.
++    if(password && existsSync(path.join(savePath, '__password_off'))){
++        res.send({status: 'success', token: createServerJwt()})
++        return
++    }
+     if(!password){
+         res.send({status: 'unset'})
+     }
+@@ -4806,6 +4872,8 @@ app.delete('/api/logs', async (req, res, next) => {
+ // Registered with the same auth the /api/logs
+ // endpoints use.
+ const requestLogs = createRequestLogs({ saveDir: savePath });
++const localAI = require('./local-ai.cjs').createLocalAI({ dataRoot: savePath });
++localAI.registerRoutes(app, { auth: checkAuth, activeSession: checkActiveSession });
+ requestLogs.registerRoutes(app, { auth: checkAuth, activeSession: checkActiveSession });
+ const narrativeMemoryService = createRuntimeMemoryService(savePath);
+ const windowsTransfers = require('./transfer-windows.cjs').createWindowsTransfers(savePath, path.resolve(__dirname, '../..'));
+@@ -4862,7 +4930,9 @@ if (syncSecretsDir) require('node:fs').mkdirSync(syncSecretsDir, { recursive: tr
+ // NAS sync: routes + client coordinator (src/ts/nasSyncCoordinator.ts) that runs only after explicit enable.
+ const nasSync = require('./nas-sync-service.cjs').createNasSyncService({
+     dataRoot: savePath,
++    ownsDataRoot: path.resolve(savePath) === path.resolve(processDataRoot),
+     identityDir: syncSecretsDir, secretsDir: syncSecretsDir, transfers: playTransfer,
++    readColdChat: key => readColdStorageJsonEntry(key)?.coldData ?? null,
+     readDatabase: () => queueStorageOperation(() => loadPersistedFullDatabase()),
+     memory: narrativeMemoryService,
+     storage: require('./db.cjs'),
+@@ -4894,6 +4964,11 @@ app.post('/api/play-transfer/remote/:kind/:operation', async (req, res) => {
+     try { res.json(await remoteTransfers.dispatch(req.params.kind, req.params.operation, req.body)); }
+     catch (error) { res.status(400).json({ error: error.message }); }
+ });
++// Content updates (content-updates module): character/persona cards published once on the NAS; each device asks before importing.
++require('./content-updates/content-updates.cjs').createContentUpdates({
++    dataRoot: savePath, secrets: transferSecrets, route: nasRoute, fetch: require('./transfer-remote.cjs').request,
++    deviceName: () => require('node:os').hostname(),
++}).registerRoutes(app, { auth: checkAuth, activeSession: checkActiveSession });
+ registerRisuBardMemoryRoutes(app, {
+     auth: checkAuth,
+     service: narrativeMemoryService,
+@@ -5041,6 +5116,12 @@ app.post('/api/write', async (req, res, next) => {
+                     phaseStartedAt = performance.now();
+                     initChatStore(fullDb);
+                     metrics.refreshMs = elapsedMs(phaseStartedAt);
++                    // A failed disk write must retry this full state, never the previous stripped cache.
++                    dbCache[DB_HEX_KEY] = normalizeJSON(stripChatsFromDb(fullDb));
++                    dbEtag = computeBufferEtag(fileContent);
++                    liveFilesPendingWrites = true;
++                    directWriteTracker.observe(DB_HEX_KEY, []);
++                    compatibilityCache.setVerified(false);
+                     errorStage = 'kv-write';
+                     phaseStartedAt = performance.now();
+                     kvSet(key, mergedContent);
+@@ -5061,6 +5142,7 @@ app.post('/api/write', async (req, res, next) => {
+                         overlappingPersists, ...metrics,
+                     });
+                     logger.error('[Write] Failed to merge chats into database.bin:', e.message);
++                    recordPersistFailure(e, '/api/write');
+                     // Do NOT write stubs-only to disk — that would permanently
+                     // destroy existing full chat data. Preserve disk as-is.
+                     res.status(500).json({ error: 'Database merge failed' });
+@@ -5072,9 +5154,10 @@ app.post('/api/write', async (req, res, next) => {
+                 kvSet(key, fileContent);
+             }
+ 
+-            // Update ETag, backup, and invalidate cache after database.bin write
++            // Retain the merged cache as the baseline for a later external-file review.
+             if (key === 'database/database.bin') {
+-                delete dbCache[DB_HEX_KEY];
++                directWriteTracker.clear(DB_HEX_KEY);
++                clearPersistFailure();
+                 if (saveTimers[DB_HEX_KEY]) {
+                     clearTimeout(saveTimers[DB_HEX_KEY]);
+                     delete saveTimers[DB_HEX_KEY];
+@@ -6616,7 +6699,7 @@ app.post('/api/chat-content-upload/:chaId/:chatIndex', async (req, res, next) =>
+         // Recheck writer ownership and canonical conflicts at commit time.
+         return saveChatContentHandler(req, res, next);
+     } catch (error) {
+-        if (error.status) return res.status(error.status).json({ error: error.message });
++        if (error.status) return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.transaction ? { transaction: error.transaction } : {}) }); // write-gate errors thrown inside a queued storage operation keep their code/transaction
+         next(error);
+     }
+ });
+@@ -6626,7 +6709,7 @@ app.delete('/api/chat-content-upload/:chaId/:chatIndex', async (req, res, next)
+         await chatContentUploads.abort(req);
+         res.json({ success: true });
+     } catch (error) {
+-        if (error.status) return res.status(error.status).json({ error: error.message });
++        if (error.status) return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.transaction ? { transaction: error.transaction } : {}) }); // write-gate errors thrown inside a queued storage operation keep their code/transaction
+         next(error);
+     }
+ });
+@@ -8136,6 +8219,23 @@ app.post('/api/local-shutdown', (req, res) => {
+     setImmediate(() => shutdownGracefully('local shutdown request'));
+ });
+ 
++// 1.0.2-ver1: one lifecycle guard for both stop routes, the stock sidebar stop below and the settings 「서버 끄기」 after it
++// (0.9.96-ver7 body, hoisted; first adapted for .104). Not on Android: there the app holds this server. Refused while a write gate
++// is held (an account import, a transfer or NAS sync step) or a model request runs through the server, so nothing in progress is
++// cut. Answers the refusal itself and returns true; each route keeps its own sign-in/origin check before and its own reason after.
++function refuseShutdownWhileBusy(req, res) {
++    if (embedded.enabled) { res.status(409).json({ error: '이 기기에서는 앱이 서버를 직접 관리해서 여기서 끌 수 없어요.' }); return true; }
++    const refuse = error => { res.status(423).json({ error }); return true; };
++    if (risuAccountImport.isBlocking()) return refuse('RisuAI 계정 가져오기가 진행 중이에요.');
++    try { playTransfer.assertWrite(req); nasSync.assertWrite(req); }
++    catch (error) { return refuse(error?.code === 'NAS_SYNC_BUSY' ? 'NAS 동기화를 적용하는 중이에요.' : '전송 작업을 마무리하는 중이에요.'); }
++    for (const id of relayedJobs) if (modelJobs.getJob(id)?.status !== 'running') relayedJobs.delete(id);
++    if (modelJobs.listJobs('active')?.length || relayedRequests > 0 || relayedJobs.size > 0 || [...proxyStreamJobs.values()].some(job => !job.done)) {
++        return refuse('모델 요청(답변·번역·기록 정리 등)이 진행 중이에요. 끝난 뒤 다시 눌러 주세요.');
++    }
++    return false;
++}
++
+ // The sidebar's stop button. The tunnel and the dev proxy also connect from loopback,
+ // so the page itself must be open on a loopback address: a phone or tunnel user cannot
+ // start the server again and must not be able to stop it.
+@@ -8152,18 +8252,32 @@ app.post('/api/shutdown-from-browser', async (req, res) => {
+     if (!loopback || !isLoopbackHostname(originHost)) {
+         return res.status(403).json({ error: 'Only this computer can stop the server.' });
+     }
++    if (refuseShutdownWhileBusy(req, res)) return;
+     res.json({ status: 'stopping' });
+     setImmediate(() => shutdownGracefully('browser shutdown request'));
+ });
+ 
++// 0.9.96-ver7: the settings 「서버 끄기」 switch (PC; content-updates panel, appCodeUpdate.ts). The same graceful exit as the
++// start-menu stop above, asked with the app's own sign-in after the page saved; the lifecycle guard is refuseShutdownWhileBusy.
++app.post('/api/server-shutdown', async (req, res) => {
++    if (!await checkAuth(req, res)) return;
++    if (refuseShutdownWhileBusy(req, res)) return;
++    res.json({ status: 'stopping' });
++    setImmediate(() => shutdownGracefully('settings shutdown request'));
++});
++
+ // ─── Express error middleware — must be registered after all routes ─────────
+ app.use(expressErrorMiddleware);
+ app.use((err, req, res, next) => {
+     if (res.headersSent) return next(err);
+     // Body parsers reject an oversized body with type 'entity.too.large'; keep
+     // its 413 so the client can show the size message instead of a generic one.
+-    const status = err?.type === 'entity.too.large' ? 413 : 500;
++    // 0.9.92-ver7: both write gates keep their 423 answer (as checkActiveSession sends it) when a queued write re-checks them
++    // (queueStorageOperation): a NAS sync step that started while the write waited in the queue is waited out by the client, not a 500.
++    const gate = ['TRANSFER_BUSY', 'NAS_SYNC_BUSY'].includes(err?.code);
++    const status = err?.type === 'entity.too.large' ? 413 : gate ? 423 : 500;
+     const body = { error: err?.message || 'internal server error' };
++    if (gate) { body.code = err.code; if (err.transaction) body.transaction = err.transaction; }
+     // The startup screen shows the file and both checksums and offers a fix.
+     if (err?.checksumMismatch) {
+         const { file, expected, actual } = err.checksumMismatch;
+@@ -8255,7 +8369,7 @@ async function startServer() {
+                 console.warn(`[Server] Listening on ${host}: other devices on the network can open RisuBard and use its saved API keys.`);
+             }
+         });
+-        server.once('listening', () => embedded.ready(server, savePath));
++        server.once('listening', () => { require('./app-update/bootstrap.cjs').ready(); embedded.ready(server, savePath); });
+         // Written only once bound, so a server that lost the port race keeps the owner's token intact.
+         server.once('listening', () => writeFileSync(localShutdownTokenPath, localShutdownToken, { mode: 0o600 }));
+         // Move BardWiki vectors out of the KV in the background once serving.
+@@ -8299,11 +8413,13 @@ async function shutdownGracefully(reason) {
+     console.log(`[Server] Received ${reason}, flushing pending data...`);
+     try {
+         try { liveFileEvents.close(); } catch (e) { logger.warn('[Server] File event cleanup error:', e); }
++        try { await localAI.close(); } catch (e) { logger.warn('[Server] Local model cleanup error:', e); }
+         try { stopTunnel(); } catch (e) { logger.warn('[Server] Tunnel cleanup error:', e); }
+         try { await chatContentUploads.close(); } catch (e) { logger.warn('[ChatContent] Upload cleanup error:', e); }
+         try {
+             await queueStorageOperation(async () => {
+                 try {
++                    recoverFailedCanonicalTransaction();
+                     await flushPendingDbWithinQueue(embedded.enabled ? { materialize: false, deferCompatibility: true } : {});
+                 } catch (e) {
+                     exitCode = 1;
+diff --git a/src/lib/ChatScreens/DefaultChatScreen.svelte b/src/lib/ChatScreens/DefaultChatScreen.svelte
+index 9b45f75..6b608ee 100644
+--- a/src/lib/ChatScreens/DefaultChatScreen.svelte
++++ b/src/lib/ChatScreens/DefaultChatScreen.svelte
+@@ -3,6 +3,8 @@
+     import { restoreOpenDeletion, acceptOpenDeletion } from 'src/ts/nasSync';
+     import { transferBusy, syncSaveHold } from 'src/ts/transferState';
+     import Suggestion from './Suggestion.svelte';
++    import { localAI } from 'src/ts/localAI.svelte';
++    import { openSettings, SettingsRoute } from 'src/ts/routing';
+     import { CameraIcon, ChevronUpIcon, ChevronDownIcon, ChevronsUpIcon, ChevronsDownIcon, DatabaseIcon, FileTextIcon, GlobeIcon, ImagePlusIcon, LanguagesIcon, Laugh, MenuIcon, MicOffIcon, PackageIcon, Plus, RefreshCcwIcon, ReplyIcon, Send, StepForwardIcon, XIcon, BrainIcon, ArrowDown, ZapIcon, Maximize2, Minimize2, BookOpenIcon, WandSparklesIcon, Undo2Icon, LoaderCircleIcon, SquareIcon, PauseIcon } from "@lucide/svelte";
+     import { runInputAssistant } from "src/ts/risubard/inputAssistantRunner";
+     import { startBgmDjTurn } from "src/ts/bgm/djRunner";
+@@ -1141,11 +1143,11 @@ import { isMobile } from 'src/ts/platform'
+     let inputTranslateHeight = $state("44px")
+     let inputTranslateEle:HTMLTextAreaElement = $state()
+ 
+-    // Standard theme: composer width follows the configured chat width (matches message cards).
++    // Mobile/tablet uses the full chat pane; desktop follows the configured message width.
+     // Other themes: no width limit (original full-width behavior).
+     let isStandardTheme = $derived(DBState.db.theme === '')
+     let composerWidthClass = $derived(
+-        !isStandardTheme ? '' :
++        !isStandardTheme || isMobile ? '' :
+         DBState.db.nodeOnlyStandardChatWidth === 'full' ? 'max-w-full' :
+         DBState.db.nodeOnlyStandardChatWidth === 'wide' ? 'max-w-6xl' :
+         'max-w-3xl'
+@@ -1476,6 +1478,12 @@ import { isMobile } from 'src/ts/platform'
+                     style="{DBState.db.fixedChatTextarea ? 'z-index:29;' : ''}"
+             >
+               <div class="mx-auto w-full {composerWidthClass} px-2">
++                {#if localAI.available && localAI.enabled}
++                    <button type="button" data-local-ai-status class="mb-2 w-full break-words text-left text-sm text-textcolor2 underline"
++                        onclick={() => openSettings(SettingsRoute.ModelPreset)}>
++                        기기 내 AI · {localAI.model?.name ?? 'AI 설정에서 GGUF 모델을 선택해 주세요'}
++                    </button>
++                {/if}
+                 {#if showSaveLoadToolbar}
+                     <div data-composer-save-toolbar>
+                         <RisuBardSaveLoadShortcuts
+diff --git a/src/ts/bootstrap.ts b/src/ts/bootstrap.ts
+index 9fb1c27..cd86cb5 100644
+--- a/src/ts/bootstrap.ts
++++ b/src/ts/bootstrap.ts
+@@ -1,5 +1,7 @@
+ import { changeFullscreen, checkNullish } from "./util"
+ import { installDynamicViewportHeight } from "./viewportHeight"
++import { isOfflineBuild, localAI } from './localAI.svelte'
++import { refreshLocalAI } from './localAI'
+ import { recoverTransfers, startTransferInbox } from './playTransfer'
+ import { recoverSync } from './nasSync'
+ import { startSyncCoordinator } from './nasSyncCoordinator'
+@@ -65,6 +67,7 @@ export async function loadData() {
+             {
+                 await stage(language.startupLoading.storage)
+                 await forageStorage.Init()
++                if (isOfflineBuild) await refreshLocalAI().catch(error => { localAI.error = String(error) })
+ 
+                 await stage(language.startupLoading.localSave)
+                 let gotStorage: Uint8Array = await forageStorage.getItem('database/database.bin') as unknown as Uint8Array
+@@ -197,6 +200,8 @@ export async function loadData() {
+             startTransferInbox()
+             // NAS sync foreground coordinator: Node/embedded runtime only, and it does nothing until sync was enabled on the server.
+             void startSyncCoordinator().catch(error => console.warn('[NAS sync] coordinator did not start:', String(error?.message ?? error)))
++            // Content updates: asks about character/persona cards published on the NAS (Node/embedded runtime only).
++            void import('./content-updates/contentUpdates').then(m => m.startContentUpdates()).catch(error => console.warn('[ContentUpdates] did not start:', String(error?.message ?? error)))
+             saveDb()
+             moduleUpdate()
+             // cleanChunks는 화면 진입 후 유휴 시간에 실행 (부트 블로킹 제거)
+diff --git a/src/ts/characterUpdate.ts b/src/ts/characterUpdate.ts
+index 7b92585..12f8202 100644
+--- a/src/ts/characterUpdate.ts
++++ b/src/ts/characterUpdate.ts
+@@ -216,13 +216,25 @@ function stable(value: unknown): unknown {
+     return out
+ }
+ 
++// RisuBard fork 0.9.96-ver8: a card import also copies risu_id, risu_loreCache and risu_bookVersion into each entry's extentions
++// (characterCards.ts); like id, loreCache and the normalized bookVersion they are format copies, not edits.
++const loreFormatCopies = ['risu_id', 'risu_loreCache', 'risu_bookVersion']
++function withoutFormatCopies(entry: Record<string, unknown>): Record<string, unknown> {
++    const ext = entry.extentions
++    if (!ext || typeof ext !== 'object' || Array.isArray(ext)) return entry
++    const rest: Record<string, unknown> = { ...(ext as Record<string, unknown>) }
++    for (const key of loreFormatCopies) delete rest[key]
++    const { extentions: _ext, ...out } = entry
++    return Object.keys(rest).length ? { ...out, extentions: rest } : out
++}
++
+ /** Comparable form: drops ids and caches that differ between installs of the same card. */
+ function canon(spec: UpdateSpec, field: string, value: unknown): string {
+     if (isEmpty(value)) return ''
+     let clean = value
+     if (spec.lore.has(field) && value && typeof value === 'object') {
+         const { id: _id, loreCache: _cache, ...rest } = value as loreBook
+-        clean = rest
++        clean = withoutFormatCopies(rest)
+     } else if (field === 'vits' && value && typeof value === 'object') {
+         const { id: _id, ...rest } = value as { id?: string }
+         clean = rest
+diff --git a/src/ts/characterUpdateFlow.svelte.ts b/src/ts/characterUpdateFlow.svelte.ts
+index e64aa64..c2f6b73 100644
+--- a/src/ts/characterUpdateFlow.svelte.ts
++++ b/src/ts/characterUpdateFlow.svelte.ts
+@@ -19,6 +19,7 @@ import {
+     CHARACTER_UPDATE, MODULE_UPDATE, applyUpdate, baseSnapshot, findModuleUpdateCandidates, findUpdateCandidates,
+     planUpdate, unresolvedItems, type UpdateCandidate, type UpdateChoice, type UpdatePlan, type UpdateSide, type UpdateSpec,
+ } from './characterUpdate'
++import { applyAssetMaidPreset, finalizeAssetMaidMerge, keepChatPictures } from './content-updates/characterUpdateRefKeep'
+ 
+ export type UpdateKind = 'character' | 'module'
+ 
+@@ -165,6 +166,8 @@ export async function reviewCharacterUpdate() {
+         dialog.folders = loreFolderNames((value as any).globalLore ?? (value as any).lorebook, (incoming as any).globalLore ?? (incoming as any).lorebook)
+         dialog.choices = {}
+         dialog.edits = {}
++        // RisuBard fork 0.9.96-ver8: the Asset Maid entry starts as the new body carrying the user's references (an edit).
++        if (entity.kind === 'character') applyAssetMaidPreset(dialog, dialog.plan, value as character, incoming as character)
+         dialog.showAll = false
+         dialog.targetName = entity.name(value)
+         dialog.targetBusy = entity.busy(value)
+@@ -232,6 +235,8 @@ export async function loadCharacterUpdateBaseFile() {
+         const ids = new Set(plan.items.map(item => item.id))
+         dialog.plan = plan
+         dialog.choices = Object.fromEntries(Object.entries(dialog.choices).filter(([id]) => ids.has(id)))
++        // RisuBard fork 0.9.96-ver8: the Asset Maid preselection follows the new comparison; the user's own picks stay.
++        if (entity.kind === 'character') applyAssetMaidPreset(dialog, plan, value as character, incoming as character)
+         dialog.baseSource = { kind: 'file', name: file.name }
+     } catch (error) {
+         dialog.error = `${language.characterUpdate.baseFileFailed}: ${error instanceof Error ? error.message : String(error)}`
+@@ -305,6 +310,10 @@ async function offerUpdate<T extends object>(entity: Entity<T>, incoming: T, can
+     const { index, value: current } = find(entity, decision.id)
+     if (!current) throw new Error(language.errors.noData)
+     const merged = applyUpdate(entity.spec, current, incoming, decision.plan, decision.choices)
++    // RisuBard fork 0.9.96-ver8: Asset Maid references follow their characters and pictures to where the choices put them.
++    if (entity.kind === 'character') finalizeAssetMaidMerge(merged as character, current as character, incoming as character, decision.plan, decision.choices)
++    // RisuBard fork 0.9.102-ver3: pictures the installed chats use by name stay linked (closed chats are read too).
++    if (entity.kind === 'character') await keepChatPictures(merged as character, current as character)
+     ;(merged as { updateBase?: string }).updateBase = baseKey
+     return { index, current, merged }
+ }
+diff --git a/src/ts/globalApi.svelte.ts b/src/ts/globalApi.svelte.ts
+index f74c1ff..e1bb285 100644
+--- a/src/ts/globalApi.svelte.ts
++++ b/src/ts/globalApi.svelte.ts
+@@ -1,3 +1,4 @@
++import { checkCharacterOrder } from '../../shared/play-set/characterOrder'
+ import { changeFullscreen, checkNullish, sleep } from "./util"
+ import { v4 as uuidv4, v4 } from 'uuid';
+ import { tick } from "svelte";
+@@ -7,7 +8,7 @@ import { createGenerationSaveTracker } from './storage/generationSaveTracking';
+ import streamSaver from 'streamsaver';
+ import { setDatabase, type Database, defaultSdDataFunc, getDatabase, appVer, nodeOnlyVer, getCurrentCharacter, loadChatBindings, syncActiveBotPresetFromMirror, syncActiveThemePresetFromMirror } from "./storage/database.svelte";
+ import { checkRisuUpdate } from "./update";
+-import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore, loadingOverlayStore, chatDeselected } from "./stores.svelte";
++import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore, loadingOverlayStore, chatDeselected, alertStore } from "./stores.svelte";
+ import { loadPlugins } from "./plugins/plugins.svelte";
+ import { alertConfirm, alertConfirmMulti, alertError, alertMd, alertSelect, alertTOS, waitAlert, notifySuccess, notifyError, notifyInfo } from "./alert";
+ import { hasher } from "./parser/parser.svelte";
+@@ -61,6 +62,15 @@ export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer |
+         dat = new TextEncoder().encode(dat)
+     }
+     const data = new Uint8Array(dat)
++    if ((globalThis as any).RisuPlay) {
++        try {
++            const { nativeDownloadStream } = await import('./transfer-sync/nativeDownload')
++            const writer = (await nativeDownloadStream(name)).getWriter()
++            await writer.write(data)
++            await writer.close()
++        } catch (error) { notifyError(String(error)); throw error }
++        return
++    }
+     const downloadURL = (data: string, fileName: string) => {
+         const a = document.createElement('a')
+         a.href = data
+@@ -271,6 +281,7 @@ export let requiresFullEncoderReload = $state({
+ 
+ let requestImmediateSaveImpl: ((options?: {
+     chats?: [string, string][]
++    characters?: string[]
+     forceFullWrite?: boolean
+     flushServer?: boolean | 'canonical' | 'canonical-background'
+     // Waits for the flush without the write timeout; abort to stop waiting.
+@@ -386,6 +397,7 @@ export function previewPersistFailureToast() {
+ import { syncSaveHold, canonicalSaveSettled } from './transferState'
+ export function requestImmediateSave(options?: {
+     chats?: [string, string][]
++    characters?: string[]
+     forceFullWrite?: boolean
+     /** The NAS sync apply's own save: allowed while syncSaveHold blocks every other save. */
+     syncOwned?: boolean
+@@ -643,6 +655,7 @@ export async function saveDb() {
+     // After an unsuccessful attempt, rebuild a full snapshot instead of
+     // treating an empty retry diff as proof that the server has the changes.
+     let forceFullWriteOnRetry = false
++    let saveFailureNotified = false
+     // Immediate saves diff only tracked characters; the next background save
+     // runs the full untracked-character sweep so missed edits still persist.
+     let untrackedSweepPending = false
+@@ -913,10 +926,13 @@ export async function saveDb() {
+                 saveTimeout = null;
+             }
+             changed = true;
+-            void triggerSave({
++            const pending = triggerSave({
+                 skipBroadcast: true,
+             })
+             void flushServerDbKeepalive()
++            if (navigator.userAgent.includes('RisuBardAndroid/')) {
++                void pending.then(flushServerDbKeepalive, () => {})
++            }
+         }
+         const handleVisibilityFlush = () => {
+             if (document.visibilityState === 'hidden') flushImmediate();
+@@ -1647,6 +1663,7 @@ export async function saveDb() {
+                     if (supportsPatchSync && navigator.userAgent.includes('RisuBardAndroid/')) await flushServerDbNow(false, true)
+                     forceFullWriteOnRetry = false
+                     savetrys = 0
++                    saveFailureNotified = false
+                     // A user save settled: the NAS sync coordinator (if enabled) snapshots after its debounce. The sync apply's own
+                     // save is not a trigger, so a received apply never echoes into a snapshot cycle.
+                     if (!options?.syncOwned) canonicalSaveSettled.set(Date.now())
+@@ -1685,19 +1702,18 @@ export async function saveDb() {
+                 forceFullWriteOnRetry ||= supportsPatchSync
+                 if (toSave) requeueTrackedChanges(toSave)
+                 savetrys += 1
+-                if (options?.rejectOnFailure) {
+-                    changed = true
+-                    throw error
+-                }
+-                if (savetrys > 4) {
+-                    alertError(error)
+-                    savetrys = 0
+-                }
+-                else {
++                changed = true
++                if (options?.rejectOnFailure) throw error
++                if (savetrys > 4 && !saveFailureNotified && !['wait', 'wait2', 'progress'].includes(get(alertStore).type)) {
++                    saveFailureNotified = true
++                    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : null
++                    if (cause) console.error(error, cause)
++                    else console.error(error)
++                    notifyError('아직 저장하지 못했습니다. 편집 내용은 앱에 남아 있으며 자동으로 재시도합니다.', { source: 'save-retry' })
++                } else if (savetrys <= 4) {
+                     console.error(error)
+-                    await sleep(Math.min(500 * savetrys, 3000))
+-                    changed = true
+                 }
++                await sleep(Math.min(500 * savetrys, 3000))
+             } finally {
+                 saving.state = false
+                 saveInFlight = null
+@@ -1727,6 +1743,9 @@ export async function saveDb() {
+             throw new Error(language.sessionSavePausedTitle)
+         }
+         if (get(syncSaveHold) && !options?.syncOwned) throw new Error('NAS 동기화 적용이 끝날 때까지 저장이 잠겨 있어요.')
++        for (const id of options?.characters ?? []) {
++            if (!changeTracker.character.includes(id)) changeTracker.character.push(id)
++        }
+         // Imports can append chats without selecting their character in the UI.
+         for (const [id, chatId] of options?.chats ?? []) {
+             if (!changeTracker.character.includes(id)) changeTracker.character.push(id)
+@@ -2138,75 +2157,17 @@ export function replaceDbResources(db: Database, replacer: { [key: string]: stri
+  * Ensures that all characters are properly ordered and removes any invalid entries.
+  */
+ export function checkCharOrder() {
+-    let db = getDatabase()
+-    db.characterOrder = db.characterOrder ?? []
+-    let ordered = []
+-    for (let i = 0; i < db.characterOrder.length; i++) {
+-        const folder = db.characterOrder[i]
+-        if (typeof (folder) !== 'string' && folder) {
+-            for (const f of folder.data) {
+-                ordered.push(f)
+-            }
+-        }
+-        if (typeof (folder) === 'string') {
+-            ordered.push(folder)
+-        }
+-    }
+-
+-    let charIdList: string[] = []
+-
+-    for (let i = 0; i < db.characters.length; i++) {
+-        const char = db.characters[i]
+-        const charId = char.chaId
+-        // A chat without an ID (a card imported with its chats) makes every
+-        // single-chat save fall back to rewriting all characters until a reload.
++    const db = getDatabase()
++    // 0.9.90 (upstream): A chat without an ID (a card imported with its chats) makes every
++    // single-chat save fall back to rewriting all characters until a reload.
++    for (const char of db.characters) {
+         for (const chat of char.chats ?? []) {
+             if (chat && !chat.id) chat.id = v4()
+         }
+-        if (!char.trashTime) {
+-            charIdList.push(charId)
+-        }
+-        if (!ordered.includes(charId)) {
+-            if (charId !== '§temp' && charId !== '§playground' && !char.trashTime) {
+-                db.characterOrder.push(charId)
+-            }
+-        }
+-    }
+-
+-
+-    for (let i = 0; i < db.characterOrder.length; i++) {
+-        const data = db.characterOrder[i]
+-        if (typeof (data) !== 'string') {
+-            if (!data) {
+-                db.characterOrder.splice(i, 1)
+-                i--;
+-                continue
+-            }
+-            for (let i2 = 0; i2 < data.data.length; i2++) {
+-                const data2 = data.data[i2]
+-                if (!charIdList.includes(data2)) {
+-                    data.data.splice(i2, 1)
+-                    i2--;
+-                }
+-            }
+-            db.characterOrder[i] = data
+-        }
+-        else {
+-            if (!charIdList.includes(data)) {
+-                db.characterOrder.splice(i, 1)
+-                i--;
+-            }
+-        }
+     }
+-
+-
++    checkCharacterOrder(db)
+ }
+ 
+-/**
+- * Retrieves the most recent request logs. Kept for the plugin API (v3
+- * getFetchLogs), which has always been Promise-returning, so moving the
+- * storage server-side is invisible to plugins.
+- */
+ export async function getFetchLogs(limit = 20) {
+     return await fetchRequestLogs({ limit, bodies: true })
+ }
+@@ -2250,7 +2211,9 @@ export class LocalWriter {
+      * @returns {Promise<boolean>} - A promise that resolves to a boolean indicating success.
+      */
+     async init(name = 'Binary', ext = ['bin']): Promise<boolean> {
+-        const writableStream = streamSaver.createWriteStream(name + '.' + ext[0])
++        const writableStream = (globalThis as any).RisuPlay
++            ? await (await import('./transfer-sync/nativeDownload')).nativeDownloadStream(name + '.' + ext[0])
++            : streamSaver.createWriteStream(name + '.' + ext[0])
+         this.writer = writableStream.getWriter()
+         return true
+     }
+diff --git a/src/ts/plugins/apiV3/factory.test.ts b/src/ts/plugins/apiV3/factory.test.ts
+index ddbb1e9..88e99eb 100644
+--- a/src/ts/plugins/apiV3/factory.test.ts
++++ b/src/ts/plugins/apiV3/factory.test.ts
+@@ -138,3 +138,38 @@ describe('API v3 plugin sandbox document', () => {
+         stop()
+     })
+ })
++
++
++describe('plugin transfer collection fast path', () => {
++    test('keeps nested buffers and platform transfers in their original order', () => {
++        vi.stubGlobal('ImageBitmap', class ImageBitmap {})
++        try {
++            const host = new SandboxHost({}) as any
++            const a = new ArrayBuffer(2)
++            const b = new Uint8Array(3)
++            Object.defineProperty(b, 'constructor', { value: Object })
++            const channel = new MessageChannel()
++            vi.stubGlobal('MessagePort', channel.port1.constructor)
++            const bitmap = new ImageBitmap()
++            const writable = new WritableStream()
++            Object.defineProperty(writable, 'constructor', { value: Object })
++            const transform = new TransformStream()
++            const value = { chats: [{ message: [{ data: 'same', binary: b }] }], a, channel: channel.port1, bitmap, writable, transform }
++            expect(host.collectTransferables(value)).toEqual([b.buffer, a, channel.port1, bitmap, writable, transform])
++            channel.port1.close(); channel.port2.close()
++        } finally { vi.unstubAllGlobals() }
++    })
++
++    test('does not inspect platform instance prototypes for ordinary message records', () => {
++        const host = new SandboxHost({}) as any
++        const inspected = vi.fn(() => { throw new Error('slow platform check') })
++        const original = globalThis.ImageBitmap
++        const Fake = function () {}
++        Object.defineProperty(Fake, Symbol.hasInstance, { value: inspected })
++        vi.stubGlobal('ImageBitmap', Fake)
++        try {
++            expect(host.collectTransferables({ chats: [{ message: [{ role: 'user', data: 'hello' }] }] })).toEqual([])
++            expect(inspected).not.toHaveBeenCalled()
++        } finally { vi.stubGlobal('ImageBitmap', original); vi.unstubAllGlobals() }
++    })
++})
+diff --git a/src/ts/plugins/apiV3/factory.ts b/src/ts/plugins/apiV3/factory.ts
+index 21f4d04..4e54462 100644
+--- a/src/ts/plugins/apiV3/factory.ts
++++ b/src/ts/plugins/apiV3/factory.ts
+@@ -504,7 +504,16 @@ export class SandboxHost {
+ 
+     private collectTransferables(obj: any, transferables: Transferable[] = []): Transferable[] {
+         if (!obj || typeof obj !== 'object') return transferables;
+-
++        // Plain snapshots dominate plugin reads; retain the original path for platform objects.
++        const prototype = Object.getPrototypeOf(obj);
++        if (!ArrayBuffer.isView(obj) && prototype === Object.prototype && obj.constructor === Object) {
++            Object.values(obj).forEach(value => this.collectTransferables(value, transferables));
++            return transferables;
++        }
++        if (Array.isArray(obj) && prototype === Array.prototype) {
++            obj.forEach(item => this.collectTransferables(item, transferables));
++            return transferables;
++        }
+         if (obj instanceof ArrayBuffer ||
+             obj instanceof MessagePort ||
+             obj instanceof ImageBitmap ||
+@@ -522,7 +531,6 @@ export class SandboxHost {
+         else if (obj.constructor === Object) {
+             Object.values(obj).forEach(value => this.collectTransferables(value, transferables));
+         }
+-
+         return transferables;
+     }
+ 
+diff --git a/src/ts/plugins/apiV3/v3.svelte.ts b/src/ts/plugins/apiV3/v3.svelte.ts
+index 408f4f8..f28030e 100644
+--- a/src/ts/plugins/apiV3/v3.svelte.ts
++++ b/src/ts/plugins/apiV3/v3.svelte.ts
+@@ -1,3 +1,4 @@
++import { applyPluginCharacterUpdate } from "../pluginData";
+ import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginProviderOwners, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
+ import { upsertProviderModel, withProviderName } from "../providerRegistry";
+ import { SandboxHost } from "./factory";
+@@ -951,7 +952,9 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
+             const charId = charIds[index];
+             if(charId){
+                 DBState.db.characters[charId] =
+-                    stripBardWikiVirtualMemoryFromCharacter(char)
++                    applyPluginCharacterUpdate(
++                        db.characters[charId], stripBardWikiVirtualMemoryFromCharacter(char)
++                    )
+             }
+         },
+         getChatFromIndex: async (characterIndex:number, chatIndex:number) => {
+diff --git a/src/ts/plugins/plugins.svelte.ts b/src/ts/plugins/plugins.svelte.ts
+index cddf8cc..d57d5ca 100644
+--- a/src/ts/plugins/plugins.svelte.ts
++++ b/src/ts/plugins/plugins.svelte.ts
+@@ -1,3 +1,4 @@
++import { applyPluginCharacterUpdate } from "./pluginData";
+ import { get, writable } from "svelte/store";
+ import { language } from "../../lang";
+ import { getCurrentCharacter, getDatabase, setDatabase, setDatabaseLite } from "../storage/database.svelte";
+@@ -546,7 +547,7 @@ export const getV2PluginAPIs = (pluginName = '') => {
+         setChar: (char: any) => {
+             const db = getDatabase()
+             const charid = get(selectedCharID)
+-            db.characters[charid] = char
++            db.characters[charid] = applyPluginCharacterUpdate(db.characters[charid], char)
+             setDatabaseLite(db)
+         },
+         addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string }>, options?: PluginV2ProviderOptions) => {
+diff --git a/src/ts/process/lorebookStablePrefix.test.ts b/src/ts/process/lorebookStablePrefix.test.ts
+index b6eb6fa..83a8873 100644
+--- a/src/ts/process/lorebookStablePrefix.test.ts
++++ b/src/ts/process/lorebookStablePrefix.test.ts
+@@ -1,5 +1,6 @@
+ import { describe, expect, it } from 'vitest'
+-import { isStableAlwaysActiveLore, resolveStableLoreIndex } from './lorebookStablePrefix'
++import { isStableAlwaysActiveLore, isArgonStableLore, isArgonStableHeader, canPrependArgonLore, resolveStableLoreIndex } from './lorebookStablePrefix'
++import { isArgonSettingTierLore, isArgonSettingTierEnabled, chooseArgonStableLore } from './lorebookStablePrefix'
+ 
+ const cards = (...types: string[]) => types.map((type) => ({ type }))
+ const lore = (over: Record<string, unknown> = {}, entry: Record<string, unknown> = { alwaysActive: true, mode: 'normal' }) => ({
+@@ -52,3 +53,226 @@ describe('isStableAlwaysActiveLore', () => {
+         expect(isStableAlwaysActiveLore(lore({}, { alwaysActive: true, mode: 'child' }))).toBe(false)
+     })
+ })
++
++describe('preset-scoped Argon stable lore placement', () => {
++    const markers = [
++        '<!--MGE_ARGON_STATIC_V1_BEGIN-->', '<!--MGE_ARGON_STATIC_V1_END-->',
++        '<!--MGE_ARGON_HISTORY_V1_BEGIN-->', '<!--MGE_ARGON_HISTORY_V1_END-->',
++    ]
++    const template = () => [
++        { type: 'plain', text: markers[0] }, { type: 'persona' },
++        { type: 'plain', text: markers[1] }, { type: 'plain', role: 'user', type2: 'normal', text: markers[2] + '\nPrevious fixture' },
++        { type: 'chat' }, { type: 'plain', text: markers[3] }, { type: 'lorebook' },
++    ]
++    const binding = { capturedPresetId: 'target', boundPresetId: 'target', storedPresetEnabled: true }
++
++    it('keeps legacy callers unchanged and returns the opt-in HB message for post-parse prepend', () => {
++        expect(resolveStableLoreIndex(template())).toBe(2)
++        expect(resolveStableLoreIndex(template(), binding)).toBe(3)
++    })
++
++    it('does not use a mismatched or stale preset mirror', () => {
++        expect(resolveStableLoreIndex(template(), { ...binding, boundPresetId: 'other' })).toBe(-1)
++        expect(resolveStableLoreIndex(template(), { ...binding, boundPresetId: undefined })).toBe(-1)
++        expect(resolveStableLoreIndex(template(), { ...binding, capturedPresetId: undefined })).toBe(-1)
++        expect(resolveStableLoreIndex(template(), { ...binding, storedPresetEnabled: false })).toBe(-1)
++    })
++
++    it.each(markers)('does not hoist with missing or duplicate marker %s', marker => {
++        expect(resolveStableLoreIndex(template().map(card => ({ ...card, text: card.text?.replace(marker, '') })), binding)).toBe(-1)
++        const duplicate = template()
++        duplicate[3].text += marker
++        expect(resolveStableLoreIndex(duplicate, binding)).toBe(-1)
++    })
++
++    it('does not hoist with reversed, partial or non-Argon boundaries', () => {
++        const reversed = template()
++        ;[reversed[3], reversed[5]] = [reversed[5], reversed[3]]
++        expect(resolveStableLoreIndex(reversed, binding)).toBe(-1)
++        expect(resolveStableLoreIndex(cards('persona', 'chat', 'lorebook'), binding)).toBe(-1)
++    })
++
++    it('does not split multiple lore slots or chat outside the marked region', () => {
++        expect(resolveStableLoreIndex([...template(), { type: 'lorebook' }], binding)).toBe(-1)
++        expect(resolveStableLoreIndex([...template(), { type: 'chat' }], binding)).toBe(-1)
++    })
++})
++
++
++describe('P3 opt-in source classification', () => {
++    const entry = (scopeId: string, content = 'neutral', extra = {}) => ({
++        pos: '', inject: null, role: 'system',
++        sourceIdentity: { scopeId, entry: { alwaysActive: true, mode: 'constant', content } },
++        ...extra,
++    })
++    it('keeps selected card always-active policy and literal modules, excludes chat-local and conditional modules', () => {
++        expect(isArgonStableLore(entry('character:fixture'), 'character:fixture')).toBe(true)
++        expect(isArgonStableLore(entry('character:fixture', '{{getvar::future}}'), 'character:fixture')).toBe(true)
++        expect(isArgonStableLore(entry('module:fixture'), 'character:fixture')).toBe(true)
++        expect(isArgonStableLore(entry('module:fixture', '{{getglobalvar::toggle_fixture}}'), 'character:fixture')).toBe(false)
++        expect(isArgonStableLore(entry('module:fixture', '{#legacy#}'), 'character:fixture')).toBe(false)
++        expect(isArgonStableLore(entry('chat:fixture'), 'character:fixture')).toBe(false)
++        expect(isArgonStableLore(entry('character:other'), 'character:fixture')).toBe(false)
++    })
++    it('does not absorb assistant/user roles or positioned entries', () => {
++        for (const role of ['assistant', 'user']) expect(isArgonStableLore(entry('character:fixture', 'neutral', { role }), 'character:fixture')).toBe(false)
++        expect(isArgonStableLore(entry('character:fixture', 'neutral', { pos: 'depth' }), 'character:fixture')).toBe(false)
++        expect(isArgonStableLore(entry('character:fixture', 'neutral', { inject: {} }), 'character:fixture')).toBe(false)
++    })
++    it('leaves the existing legacy predicate independent of P3 raw/scope/role classification', () => {
++        expect(isStableAlwaysActiveLore(entry('module:fixture', '{{getvar::fixture}}', { role: 'assistant' }))).toBe(true)
++    })
++})
++
++describe('P3 native merge and trim safety', () => {
++    const p = (content: string, extra = {}) => ({ role: 'system', content, ...extra })
++    it('uses exact fallback for zero promoted, all promoted, and empty rendered remainder', () => {
++        const a = p('fixed'), b = p('variable'), empty = p('  ')
++        expect(canPrependArgonLore([a, b], [])).toBe(false)
++        expect(canPrependArgonLore([a, b], [a, b])).toBe(false)
++        expect(canPrependArgonLore([a, empty], [a])).toBe(false)
++    })
++    it('accepts a selected last source without inventing a following delimiter', () => {
++        const a = p('variable'), b = p('fixed')
++        expect(canPrependArgonLore([a, b], [b])).toBe(true)
++    })
++    it('rejects leading whitespace that native HB whole-message trim would remove', () => {
++        const a = p('variable'), b = p(' fixed')
++        expect(canPrependArgonLore([a, b], [b])).toBe(false)
++    })
++    it('rejects newly exposed trim-sensitive remaining endpoints', () => {
++        const a = p('fixed'), b = p(' variable'), c = p('fixed tail')
++        expect(canPrependArgonLore([a, b, c], [a, c])).toBe(false)
++        const d = p('variable ')
++        expect(canPrependArgonLore([a, d, c], [a, c])).toBe(false)
++        const e = p('fixed ')
++        expect(canPrependArgonLore([d, e], [e])).toBe(false)
++    })
++    it('falls back for incompatible native role, memo, or name merge shapes', () => {
++        const a = p('fixed')
++        for (const b of [p('variable', { role: 'user' }), p('variable', { memo: 'different' }), p('variable', { name: 'different' })]) {
++            expect(canPrependArgonLore([a, b], [a])).toBe(false)
++        }
++    })
++})
++
++
++describe('P3 header native trim safety', () => {
++    const hb = '<!--MGE_ARGON_HISTORY_V1_BEGIN-->'
++    it('accepts the original literal and rejects raw or parsed leading whitespace and dynamic headers', () => {
++        expect(isArgonStableHeader(hb + '\nPrevious fixture')).toBe(true)
++        expect(isArgonStableHeader(' ' + hb + '\nPrevious fixture')).toBe(false)
++        expect(isArgonStableHeader('\n' + hb + '\nPrevious fixture')).toBe(false)
++        expect(isArgonStableHeader(hb + '{{getvar::fixture}}')).toBe(false)
++    })
++})
++
++
++describe('Stage A setting tier classification and flags', () => {
++    const scope = 'character:fixture'
++    const entry = (scopeId: string, content = 'neutral', extra = {}, flags = {}) => ({
++        pos: '', inject: null, role: 'system',
++        sourceIdentity: { scopeId, entry: { alwaysActive: true, mode: 'constant', content, ...flags } },
++        ...extra,
++    })
++    it('takes only always-active system module entries that tier 0 rejected for CBS', () => {
++        expect(isArgonSettingTierLore(entry('module:fixture', '{{getglobalvar::toggle_fixture}}'), scope)).toBe(true)
++        expect(isArgonSettingTierLore(entry('module:fixture', '{#legacy#}'), scope)).toBe(true)
++        expect(isArgonSettingTierLore(entry('module:fixture'), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry(scope, '{{getvar::fixture}}'), scope)).toBe(false)
++    })
++    it('keeps a CBS module entry with a non-system role in the lore block', () => {
++        for (const role of ['assistant', 'user']) {
++            expect(isArgonSettingTierLore(entry('module:fixture', '{{getglobalvar::toggle_fixture}}', { role }), scope)).toBe(false)
++        }
++    })
++    it('keeps chat-local and other-character CBS entries in the lore block', () => {
++        expect(isArgonSettingTierLore(entry('chat:fixture', '{{getglobalvar::toggle_fixture}}'), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('character:other', '{{getglobalvar::toggle_fixture}}'), scope)).toBe(false)
++    })
++    it('keeps positioned, injected, child and keyword entries in the lore block', () => {
++        const cbs = '{{getglobalvar::toggle_fixture}}'
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, { pos: 'depth' }), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, { inject: {} }), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, {}, { mode: 'child' }), scope)).toBe(false)
++        expect(isArgonSettingTierLore(entry('module:fixture', cbs, {}, { alwaysActive: false }), scope)).toBe(false)
++    })
++    it('needs both flags on the request preset and its stored mirror and a resolved index', () => {
++        const on = { argonStableLoreBeforeHistory: true, argonStableLoreSettingTier: true }
++        expect(isArgonSettingTierEnabled(on, on, 3)).toBe(true)
++        expect(isArgonSettingTierEnabled({ argonStableLoreBeforeHistory: true }, on, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled({ ...on, argonStableLoreSettingTier: false }, on, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, { argonStableLoreBeforeHistory: true }, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, undefined, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled({ argonStableLoreSettingTier: true }, on, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, { argonStableLoreSettingTier: true }, 3)).toBe(false)
++        expect(isArgonSettingTierEnabled(on, on, -1)).toBe(false)
++    })
++})
++
++describe('Stage A layered placement', () => {
++    const p = (content: string, extra = {}) => ({ role: 'system', content, ...extra })
++    // Mirrors the caller's header join: non-empty moved prompts, '\n\n', then the original header.
++    const header = (moved: { content: string }[]) => moved.filter(x => x.content.trim()).map(x => x.content).join('\n\n') + '\n\n' + 'header fixture'
++    const remainingOf = <T>(original: T[], chosen: T[]) => original.filter(x => !new Set(chosen).has(x))
++    const same = <T>(actual: T[], expected: T[]) => {
++        expect(actual.length).toBe(expected.length)
++        actual.forEach((x, i) => expect(x).toBe(expected[i]))
++    }
++
++    it('gives the ver7 result when the new flag is off (no tier 1 candidates)', () => {
++        const s = p('setting fixture'), a = p('fixed a'), v = p('variable'), b = p('fixed b')
++        const original = [s, a, v, b]
++        expect(canPrependArgonLore(original, [a, b])).toBe(true)
++        same(chooseArgonStableLore(original, [a, b], []), [a, b])
++        same(remainingOf(original, [a, b]), [s, v])
++    })
++    it('puts tier 1 after tier 0 and keeps the tier 0 prefix byte-identical', () => {
++        const s1 = p('setting one'), a = p('fixed a'), v = p('variable'), s2 = p('setting two'), b = p('fixed b')
++        const original = [s1, a, v, s2, b]
++        const chosen = chooseArgonStableLore(original, [a, b], [s1, s2])
++        same(chosen, [a, b, s1, s2])
++        const ver7Prefix = header([a, b]).slice(0, -'header fixture'.length)
++        expect(header(chosen).startsWith(ver7Prefix)).toBe(true)
++        expect(header(chosen)).toBe('fixed a\n\nfixed b\n\nsetting one\n\nsetting two\n\nheader fixture')
++        same(remainingOf(original, chosen), [v])
++    })
++    it('falls back to tier 0 only when the combined set fails the safety check', () => {
++        // The first original prompt had its leading space trimmed; behind tier 0 it would become internal text.
++        const s = p(' setting fixture'), v = p('variable'), a = p('fixed a')
++        const original = [s, v, a]
++        expect(canPrependArgonLore(original, [a, s])).toBe(false)
++        same(chooseArgonStableLore(original, [a], [s]), [a])
++        same(remainingOf(original, [a]), [s, v])
++    })
++    it('moves nothing when tier 0 also fails', () => {
++        const v = p('variable'), a = p(' fixed a'), s = p('setting fixture')
++        same(chooseArgonStableLore([v, a, s], [a], [s]), [])
++    })
++    it('moves tier 1 alone when tier 0 is empty', () => {
++        const v = p('variable'), s = p('setting fixture')
++        same(chooseArgonStableLore([v, s], [], [s]), [s])
++        expect(header([s])).toBe('setting fixture\n\nheader fixture')
++        same(chooseArgonStableLore([s], [], [s]), [])
++    })
++    it('checks trim endpoints by original position for a reordered moved list', () => {
++        // The last original prompt had its trailing space trimmed; first in the header it would become internal text.
++        const s = p('setting fixture'), v = p('variable'), a = p('fixed a ')
++        expect(canPrependArgonLore([s, v, a], [a, s])).toBe(false)
++        same(chooseArgonStableLore([s, v, a], [a], [s]), [])
++        const b = p('fixed b'), c = p('fixed c')
++        expect(canPrependArgonLore([s, v, b, c], [b, c, s])).toBe(true)
++    })
++    it('rejects moved prompts that are duplicated or not in the original list', () => {
++        const a = p('fixed a'), v = p('variable')
++        expect(canPrependArgonLore([a, v], [a, a])).toBe(false)
++        expect(canPrependArgonLore([a, v], [p('fixed a')])).toBe(false)
++    })
++    it('uses tier 0 only when the stored preset mirror lacks the new flag', () => {
++        const request = { argonStableLoreBeforeHistory: true, argonStableLoreSettingTier: true }
++        const stored = { argonStableLoreBeforeHistory: true }
++        const s = p('setting fixture'), a = p('fixed a'), v = p('variable')
++        const tier1 = isArgonSettingTierEnabled(request, stored, 3) ? [s] : []
++        same(chooseArgonStableLore([s, a, v], [a], tier1), [a])
++    })
++})
+diff --git a/src/ts/process/lorebookStablePrefix.ts b/src/ts/process/lorebookStablePrefix.ts
+index 4118953..959d29c 100644
+--- a/src/ts/process/lorebookStablePrefix.ts
++++ b/src/ts/process/lorebookStablePrefix.ts
+@@ -1,16 +1,22 @@
+-// Experimental "always-active lore before chat history" placement.
+-//
+-// Prompt caching only covers an unchanged prefix. Presets usually put the
+-// lorebook block after the chat history, where keyword-matched entries change
+-// every turn. Always-active entries sit in the same block although their text
+-// is the same on every turn, so they are billed at full price each time.
+-// With the option on, those entries move in front of the chat history and the
+-// keyword-matched ones stay where the preset put them.
++// Experimental lore placement; the device-wide legacy path is unchanged.
++// The preset-scoped Argon path prepends selected always-active card lore and
++// literal always-active module lore to the history header, in native order.
++// Selection, budget and CBS evaluation remain in the caller. Actual cache
++// reuse depends on the complete request prefix and is measured separately.
++// Stage A (opt-in argonStableLoreSettingTier): always-active system module lore
++// with CBS follows the ver7 tier in the header; the ver7 tier stays the minimum.
+ 
+ interface StableLoreCandidate {
+     pos: string
+     inject: unknown
+-    sourceIdentity?: { entry?: { alwaysActive?: boolean, mode?: string } }
++    role?: string
++    sourceIdentity?: { scopeId?: string, entry?: { alwaysActive?: boolean, mode?: string, content?: string } }
++}
++
++interface ArgonStableLoreBinding {
++    capturedPresetId?: string
++    boundPresetId?: string
++    storedPresetEnabled: boolean
+ }
+ 
+ /** An always-active entry that goes to the plain lorebook block (no position, depth or injection decorator). */
+@@ -23,6 +29,98 @@ export function isStableAlwaysActiveLore(lore: StableLoreCandidate): boolean {
+         && entry.mode !== 'child'
+ }
+ 
++/** The known HB literal starts at the marker; prefixing must not change a prior native trim. */
++export function isArgonStableHeader(text: string | undefined): boolean {
++    return typeof text === 'string' && text.startsWith('<!--MGE_ARGON_HISTORY_V1_BEGIN-->')
++        && !/\{\{|\{#/.test(text)
++}
++
++/** P3 only: selected card always-active lore and literal always-active modules. */
++export function isArgonStableLore(lore: StableLoreCandidate, characterScopeId: string): boolean {
++    if (!isStableAlwaysActiveLore(lore) || lore.role !== 'system') return false
++    const scope = lore.sourceIdentity?.scopeId
++    if (scope === characterScopeId) return true
++    const raw = lore.sourceIdentity?.entry?.content
++    return typeof scope === 'string' && scope.startsWith('module:')
++        && typeof raw === 'string' && !/\{\{|\{#/.test(raw)
++}
++
++/**
++ * Stage A tier 1: an always-active system module entry that isArgonStableLore
++ * rejected only because its raw text has CBS. Its rendered text is constant
++ * while the settings it reads stay the same.
++ */
++export function isArgonSettingTierLore(lore: StableLoreCandidate, characterScopeId: string): boolean {
++    if (isArgonStableLore(lore, characterScopeId)) return false
++    if (!isStableAlwaysActiveLore(lore) || lore.role !== 'system') return false
++    const scope = lore.sourceIdentity?.scopeId
++    const raw = lore.sourceIdentity?.entry?.content
++    return typeof scope === 'string' && scope.startsWith('module:')
++        && typeof raw === 'string' && /\{\{|\{#/.test(raw)
++}
++
++interface ArgonTierSettings {
++    argonStableLoreBeforeHistory?: boolean
++    argonStableLoreSettingTier?: boolean
++}
++
++/** Tier 1 needs both flags on the request preset and on its stored mirror, and a resolved (bound) header index. */
++export function isArgonSettingTierEnabled(
++    request: ArgonTierSettings | undefined,
++    stored: ArgonTierSettings | undefined,
++    stableLoreIndex: number,
++): boolean {
++    return stableLoreIndex >= 0
++        && request?.argonStableLoreBeforeHistory === true && request.argonStableLoreSettingTier === true
++        && stored?.argonStableLoreBeforeHistory === true && stored.argonStableLoreSettingTier === true
++}
++
++interface RenderedLorePrompt {
++    role: string
++    content: string
++    memo?: string
++    name?: string
++}
++
++/**
++ * Unknown native merge shapes and trim-sensitive endpoints keep the original lore block.
++ * `stable` is in header order, which may differ from the original order (tier 0, then tier 1).
++ */
++export function canPrependArgonLore<T extends RenderedLorePrompt>(original: readonly T[], stable: readonly T[]): boolean {
++    const active = original.filter(p => p.content.trim())
++    const moved = stable.filter(p => p.content.trim())
++    const selected = new Set(moved)
++    const remaining = active.filter(p => !selected.has(p))
++    if (!moved.length || !remaining.length) return false
++    // Each moved prompt must be a distinct prompt of the original list.
++    if (selected.size !== moved.length || moved.length + remaining.length !== active.length) return false
++    const first = active[0]
++    if (active.some(p => p.role !== 'system' || p.memo !== first.memo || p.name !== first.name)) return false
++    // A new leading/trailing whole-message trim must not remove previously internal text,
++    // and text a native endpoint trim removed before must not become internal text.
++    if (moved[0].content !== moved[0].content.trimStart()) return false
++    if (selected.has(first) && first.content !== first.content.trimStart()) return false
++    if (remaining[0] !== first && remaining[0].content !== remaining[0].content.trimStart()) return false
++    const last = active[active.length - 1]
++    const remainingLast = remaining[remaining.length - 1]
++    if (selected.has(last) && last.content !== last.content.trimEnd()) return false
++    if (remainingLast !== last && remainingLast.content !== remainingLast.content.trimEnd()) return false
++    return true
++}
++
++/**
++ * Stage A layered fallback. Returns the prompts to prepend in header order:
++ * tier 0 + tier 1 when that set is safe, else tier 0 alone (the ver7 result)
++ * when that is safe, else none (the original lore block).
++ */
++export function chooseArgonStableLore<T extends RenderedLorePrompt>(original: readonly T[], tier0: readonly T[], tier1: readonly T[]): T[] {
++    if (tier1.length) {
++        const combined = [...tier0, ...tier1]
++        if (canPrependArgonLore(original, combined)) return combined
++    }
++    return canPrependArgonLore(original, tier0) ? [...tier0] : []
++}
++
+ /**
+  * Template index in front of which always-active lore is emitted, or -1 to
+  * leave everything in the lorebook block.
+@@ -32,7 +130,46 @@ export function isStableAlwaysActiveLore(lore: StableLoreCandidate): boolean {
+  * The entries go right after the last persona or description block before the
+  * chat, so they do not land under a header the preset wrote for the chat.
+  */
+-export function resolveStableLoreIndex(template: readonly { type: string }[] | null | undefined): number {
++export function resolveStableLoreIndex(
++    template: readonly { type: string, text?: string, role?: string, role2?: string, type2?: string, innerFormat?: string }[] | null | undefined,
++    argonBinding?: ArgonStableLoreBinding,
++): number {
++    // Argon defers dynamic blocks before HISTORY_BEGIN and folds STATIC blocks
++    // into system; this opt-in therefore prepends to the parsed HISTORY_BEGIN message.
++    // An explicit preset opt-in is exclusive: invalid bindings/markers must not
++    // fall back to the device-wide legacy option, even when that option is on.
++    if (argonBinding) {
++        if (!template || !argonBinding.capturedPresetId
++            || argonBinding.capturedPresetId !== argonBinding.boundPresetId
++            || !argonBinding.storedPresetEnabled) return -1
++        const markers = [
++            '<!--MGE_ARGON_STATIC_V1_BEGIN-->', '<!--MGE_ARGON_STATIC_V1_END-->',
++            '<!--MGE_ARGON_HISTORY_V1_BEGIN-->', '<!--MGE_ARGON_HISTORY_V1_END-->',
++        ]
++        const positions: number[] = []
++        for (const marker of markers) {
++            let count = 0, position = -1
++            template.forEach((card, index) => {
++                const found = (card.text ?? '').split(marker).length - 1
++                count += found
++                if (found) position = index
++            })
++            if (count !== 1) return -1
++            positions.push(position)
++        }
++        const [begin, end, historyBegin, historyEnd] = positions
++        const firstChat = template.findIndex(card => card.type === 'chat')
++        const lorebooks = template.map((card, index) => card.type === 'lorebook' ? index : -1).filter(index => index >= 0)
++        if (!(begin < end && end < historyBegin && historyBegin + 1 === firstChat
++            && firstChat < historyEnd && lorebooks.length === 1 && historyEnd < lorebooks[0])) return -1
++        if (template.some((card, index) => card.type === 'chat' && (index <= historyBegin || index >= historyEnd))) return -1
++        const header = template[historyBegin]
++        const lore = template[lorebooks[0]]
++        if (header.type !== 'plain' || header.role !== 'user' || header.type2 !== 'normal'
++            || header.innerFormat || !isArgonStableHeader(header.text) || !header.text?.replace(markers[2], '').trim()
++            || lore.innerFormat || lore.role2 !== undefined) return -1
++        return historyBegin
++    }
+     if (!template) return -1
+     const firstChat = template.findIndex((card) => card.type === 'chat')
+     const firstLorebook = template.findIndex((card) => card.type === 'lorebook')
+diff --git a/src/ts/process/prompt.ts b/src/ts/process/prompt.ts
+index d7a4332..219ce8c 100644
+--- a/src/ts/process/prompt.ts
++++ b/src/ts/process/prompt.ts
+@@ -15,6 +15,9 @@ export type PromptSettings = {
+     customChainOfThought?: boolean
+     maxThoughtTagDepth?: number
+     trimStartNewChat?: boolean
++    argonStableLoreBeforeHistory?: boolean
++    /** Stage A: also prepend always-active system module lore with CBS after the ver7 tier. Needs argonStableLoreBeforeHistory. */
++    argonStableLoreSettingTier?: boolean
+ }
+ 
+ export type PromptRole = 'user'|'bot'|'system'
+diff --git a/src/ts/storage/nodeStorage.ts b/src/ts/storage/nodeStorage.ts
+index 9c13ab0..9df50d4 100644
+--- a/src/ts/storage/nodeStorage.ts
++++ b/src/ts/storage/nodeStorage.ts
+@@ -20,7 +20,7 @@ import { isCanonicalFilesChangedResponse, isExternalChangesPendingResponse } fro
+ import { uploadChatContent } from './chatContentUpload'
+ import { subscribeLiveFileEvents } from './liveFileEvents'
+ 
+-const CHAT_CONTENT_TRANSFER_PAGE_SIZE = 200
++const CHAT_CONTENT_TRANSFER_PAGE_SIZE = 500
+ const CHAT_CONTENT_TRANSFER_CONCURRENCY = 4
+ 
+ // ── User intent for the write lock ─────────────────────────────────────────
+@@ -308,7 +308,13 @@ export class NodeStorage{
+ 
+     // Saves wait for the server however long it takes. Aborting transport
+     // never undoes a write, so a time limit only reported false failures.
+-    private async saveRequest(path: string, init: RequestInit) {
++    // `retrySignal` (fork 0.9.92-ver6): stops only the waiting/resending after a 423; a request already sent is never aborted by it.
++    private async saveRequest(path: string, init: RequestInit, retrySignal?: AbortSignal) {
++        return this.resendWhileSyncBusy(() => this.authFetch(path, init), !(init.body instanceof ReadableStream), init.signal, retrySignal)
++    }
++    // fork 0.9.92-ver7: the resent unit is `send` — one request (saveRequest), or a whole chunked chat upload (saveChatContent): the
++    // server drops a chunked upload once its last chunk is assembled, so a refused commit is uploaded again from its first chunk.
++    private async resendWhileSyncBusy(send: () => Promise<Response>, replayable: boolean, signal?: AbortSignal | null, retrySignal?: AbortSignal) {
+         this.pendingSaveRequests++
+         try {
+             // Identity of this write: ordinary (no sync transaction) and whatever manual-transfer transaction it started under. A retry
+@@ -317,16 +323,17 @@ export class NodeStorage{
+             const identity = () => `${this.syncTransaction ?? ''}\u0000${this.transferTransaction ?? ''}`
+             const until = Date.now() + NodeStorage.SYNC_BUSY_WAIT_MS, started = identity(), ordinary = !this.syncTransaction
+             for (;;) {
+-                const response = await this.authFetch(path, init)
++                const response = await send()
+                 // 423 NAS_SYNC_BUSY: the server is inside an exclusive sync step (snapshot, bootstrap, plan, resolve…) that must not
+                 // interleave with ordinary writes. That is an ordering signal, not a failure: the write waits behind the step and is
+                 // sent again unchanged once the gate clears. Bodies here are buffers/strings (re-sendable); a stream cannot be
+                 // replayed and keeps the old behaviour. The sync apply's own writes carry x-nas-sync-id and are never answered this way.
+                 // Only a request that was ordinary at its first attempt is resent, and only while it is still ordinary: a transaction
+                 // header appearing meanwhile would let stale buffered data pass the gate as the new apply's own save.
+-                if (response.status !== 423 || !ordinary || identity() !== started || Date.now() >= until || init.body instanceof ReadableStream || !await NodeStorage.isSyncBusy(response)) return response
++                if (response.status !== 423 || !ordinary || identity() !== started || Date.now() >= until || !replayable || !await NodeStorage.isSyncBusy(response)) return response
+                 await new Promise(resolve => setTimeout(resolve, NodeStorage.SYNC_BUSY_RETRY_MS))
+-                init.signal?.throwIfAborted()
++                signal?.throwIfAborted()
++                retrySignal?.throwIfAborted()
+                 if (identity() !== started) return response // changed during the wait: the previous 423 stands, nothing is resent
+             }
+         } finally {
+@@ -350,6 +357,11 @@ export class NodeStorage{
+             ? await this.authFetch(path, init)
+             : await this.saveRequest(path, init)
+         if (!response.ok) throw new Error(`Server database flush failed (${response.status})`)
++        const result = await response.json()
++        if (result.paused) throw new ConflictError(
++            'Server database flush is paused for external file changes',
++            result.etag ?? null, false, !result.externalChangesPending, Boolean(result.externalChangesPending),
++        )
+     }
+ 
+     private renewTimer: ReturnType<typeof setTimeout> | undefined
+@@ -507,10 +519,20 @@ export class NodeStorage{
+         if (this.importProgressId) headers.set('x-import-id', this.importProgressId)
+         if (isUserActive()) headers.set('x-user-active', '1')
+ 
+-        const response = await fetch(input, {
+-            ...init,
+-            headers
+-        })
++        let response: Response
++        try {
++            response = await fetch(input, {
++                ...init,
++                headers
++            })
++        } catch (error) {
++            if (!init.signal?.aborted && error instanceof TypeError && [
++                'Failed to fetch', 'NetworkError when attempting to fetch resource.', 'Load failed',
++            ].includes(error.message)) {
++                throw Object.assign(new TypeError('앱 서버에 연결하지 못했습니다', { cause: error }), { code: 'APP_SERVER_FETCH' })
++            }
++            throw error
++        }
+         init.signal?.throwIfAborted()
+ 
+         if (response.status === 423) {
+@@ -530,6 +552,10 @@ export class NodeStorage{
+         return response
+     }
+ 
++    async localAIRequest(path: string, init: RequestInit = {}): Promise<Response> {
++        if (!['', '/model', '/chat/completions', '/tokenize'].includes(path)) throw new Error('Invalid local AI route')
++        return this.authFetch('/api/local-ai' + path, init)
++    }
+ 
+     async syncRequest(path: string, init: RequestInit = {}): Promise<Response> {
+         if (!/^\/(?:[a-z0-9-]+\/?)*$/i.test(path) && path !== '') throw new Error('Invalid sync route')
+@@ -1049,20 +1075,23 @@ export class NodeStorage{
+         }
+     }
+ 
+-    async setItems(entries: {key: string, value: Uint8Array}[]) {
++    // `cancel` (fork 0.9.92-ver6): an import's cancel stops the wait behind the NAS sync gate (no further resend).
++    async setItems(entries: {key: string, value: Uint8Array}[], cancel?: AbortSignal) {
+         for (let i = 0; i < entries.length; i += NodeStorage.BULK_WRITE_CLIENT_BATCH) {
+             const batch = entries.slice(i, i + NodeStorage.BULK_WRITE_CLIENT_BATCH)
+             const body = batch.map(e => ({
+                 key: e.key,
+                 value: Buffer.from(e.value).toString('base64')
+             }))
+-            const da = await this.authFetch('/api/assets/bulk-write', {
++            // fork 0.9.92-ver6: through saveRequest like setItem, so an import's asset write waits behind an exclusive NAS sync step
++            // (423 NAS_SYNC_BUSY without transaction) instead of failing the import; the batch body is a string (re-sendable).
++            const da = await this.saveRequest('/api/assets/bulk-write', {
+                 method: 'POST',
+                 body: JSON.stringify(body),
+                 headers: {
+                     'content-type': 'application/json'
+                 }
+-            })
++            }, cancel)
+             if (da.status < 200 || da.status >= 300) throw 'setItems Error'
+         }
+     }
+@@ -1409,14 +1438,19 @@ export class NodeStorage{
+ 
+     // ── Chat content (runtime lazy load) ────────────────────────────────────
+ 
+-    private async fetchFullChatContent(chaId: string, chatIndex: number, chatId: string): Promise<any | null> {
++    async fetchRawChatContent(chaId: string, chatIndex: number, chatId: string): Promise<any | null> {
+         const da = await this.authFetch(`/api/chat-content/${encodeURIComponent(chaId)}/${chatIndex}`, {
+             headers: { 'x-chat-id': chatId },
+         })
+         if (da.status === 404) return null
+         if (da.status < 200 || da.status >= 300) throw new Error(`fetchChatContent error: ${da.status}${await readServerErrorReason(da)}`)
+         const buffer = new Uint8Array(await da.arrayBuffer())
+-        return normalizeChat(await decodeRisuSave(buffer))
++        return await decodeRisuSave(buffer)
++    }
++
++    private async fetchFullChatContent(chaId: string, chatIndex: number, chatId: string): Promise<any | null> {
++        const chat = await this.fetchRawChatContent(chaId, chatIndex, chatId)
++        return chat === null ? null : normalizeChat(chat)
+     }
+ 
+     /** Persona binding and last message only, for the chat list hover card. */
+@@ -1478,11 +1512,19 @@ export class NodeStorage{
+ 
+     async saveChatContent(chaId: string, chatIndex: number, chatId: string, chat: any): Promise<void> {
+         const encoded = encodeRisuSaveLegacy(chat)
+-        const da = await uploadChatContent(
+-            (url, init) => init.method === 'DELETE' ? this.authFetch(url, init) : this.saveRequest(url, init), chaId, chatIndex, chatId, encoded,
+-            getDatabase().chatUploadChunkMiB,
+-            getDatabase().chatUploadChunkEnabled === true,
+-        )
++        // fork 0.9.92-ver7: with chunked uploads on, a commit (last chunk) refused by the NAS sync gate cannot be completed by resending that
++        // chunk (the server drops the upload once assembled): the whole upload is then the resent unit. Earlier chunks and the single
++        // request are resent one by one through saveRequest as before.
++        const chunked = getDatabase().chatUploadChunkEnabled === true
++        const commit = (init: RequestInit) => { const h = init.headers as Record<string, string>; return (Number(h['x-upload-index']) + 1) * Number(h['x-upload-chunk-size']) >= Number(h['x-upload-size']) }
++        // A new upload starts only after the refused one's staging is confirmed removed (its DELETE answered ok): otherwise repeated
++        // refusals could fill the server's upload slots; the save then fails instead (503) and the app's normal save retry takes over.
++        let cleaned = true
++        const upload = (whole: boolean) => uploadChatContent((url, init) => init.method === 'DELETE'
++            ? (cleaned = false, this.authFetch(url, init).then(response => { cleaned = response.ok && !init.signal?.aborted; return response })) // unconfirmed until this DELETE answers ok in time
++            : whole && commit(init) ? this.authFetch(url, init) : this.saveRequest(url, init),
++            chaId, chatIndex, chatId, encoded, getDatabase().chatUploadChunkMiB, chunked)
++        const da = chunked ? await this.resendWhileSyncBusy(async () => cleaned ? upload(true) : new Response(null, { status: 503 }), true) : await upload(false)
+         if (da.status === 409) {
+             const data = await da.json()
+             throw new ConflictError(
+diff --git a/vitest.config.compat.ts b/vitest.config.compat.ts
+index 2cc901b..9ad1ff2 100644
+--- a/vitest.config.compat.ts
++++ b/vitest.config.compat.ts
+@@ -1,4 +1,7 @@
+ import { defineConfig } from 'vitest/config'
++import { applyProcessTemp } from './scripts/fork-modules/workdir-root.cjs'
++
++applyProcessTemp()
+ 
+ export default defineConfig({
+   test: {
+diff --git a/vitest.config.server.ts b/vitest.config.server.ts
+index d5b917f..df00f1d 100644
+--- a/vitest.config.server.ts
++++ b/vitest.config.server.ts
+@@ -1,4 +1,7 @@
+ import { defineConfig } from 'vitest/config'
++import { applyProcessTemp } from './scripts/fork-modules/workdir-root.cjs'
++
++applyProcessTemp()
+ 
+ // Server-side (.cjs) unit tests. Node environment — these exercise native
+ // Node modules and pure data-layer logic, no DOM. Kept separate
+diff --git a/vitest.config.ts b/vitest.config.ts
+index eb540fc..d877ccb 100644
+--- a/vitest.config.ts
++++ b/vitest.config.ts
+@@ -1,5 +1,8 @@
+ import { svelte } from "@sveltejs/vite-plugin-svelte"
+ import { defineConfig } from 'vitest/config'
++import { applyProcessTemp } from './scripts/fork-modules/workdir-root.cjs'
++
++applyProcessTemp()
+ 
+ export default defineConfig({
+   plugins: [

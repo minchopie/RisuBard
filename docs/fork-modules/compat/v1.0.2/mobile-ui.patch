@@ -1,0 +1,1170 @@
+diff --git a/index.html b/index.html
+index 6618b8a..1c3be81 100644
+--- a/index.html
++++ b/index.html
+@@ -18,10 +18,9 @@
+       @keyframes startup-spin { to { transform: rotate(360deg); } }
+       @media (prefers-reduced-motion: reduce) { #preloading svg { animation: none; } }
+     </style>
+-    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/npm/katex@0.16.27/dist/katex.min.css" integrity="sha384-Pu5+C18nP5dwykLJOhd2U4Xen7rjScHN/qusop27hdd2drI+lL5KvX7YntvT8yew" crossorigin="anonymous">
+     <meta name="description" content="An AI frontend for both light and core users.">
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+-    <link href="https://fonts.googleapis.com/css2?family=Tilt+Prism&family=Yellowtail&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
++    <link href="/fonts/interface/fonts.css" rel="stylesheet" media="print" onload="this.media='all'">
+     <!-- <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; object-src 'none'; require-trusted-types-for 'script'; trusted-types plugin-policy;"> -->
+     <title>RisuBard</title>
+   </head>
+diff --git a/src/lib/ChatScreens/BackgroundDom.svelte b/src/lib/ChatScreens/BackgroundDom.svelte
+index 3dc8ac6..f1fd828 100644
+--- a/src/lib/ChatScreens/BackgroundDom.svelte
++++ b/src/lib/ChatScreens/BackgroundDom.svelte
+@@ -4,20 +4,58 @@
+     import { DBState } from 'src/ts/stores.svelte';
+     import { moduleBackgroundEmbedding, ReloadGUIPointer, selIdState } from "src/ts/stores.svelte";
+ 
++    import { onDestroy } from 'svelte';
++
+     let backgroundHTML = $derived(DBState.db?.characters?.[selIdState.selId]?.backgroundHTML)
+     let currentChar:character = $derived(DBState.db?.characters?.[selIdState.selId])
+ 
++    let renderedBackground = $state('')
++    let renderedPointer = $state<number>()
++    let request = 0
++    let previousIndex: number | undefined
++    let previousCharacter: string | undefined
++
++    $effect.pre(() => {
++        const index = selIdState.selId
++        const char = currentChar
++        const charId = char?.chaId
++        const html = backgroundHTML
++        const embedding = $moduleBackgroundEmbedding
++        const current = ++request
++
++        if (index !== previousIndex || charId !== previousCharacter) {
++            renderedBackground = ''
++        }
++        previousIndex = index
++        previousCharacter = charId
++        if (index < 0 || !(html || embedding)) {
++            renderedBackground = ''
++            return
++        }
++
++        const pointer = $ReloadGUIPointer
++        void ParseMarkdown(risuChatParser((html || '') + '\n' + (embedding || ''), {chara:char}), char, 'back')
++            .then(md => {
++                if (current !== request) return
++                renderedBackground = md
++                renderedPointer = pointer
++            }, error => {
++                if (current !== request) return
++                renderedBackground = ''
++                console.error('Failed to render chat background', error)
++            })
++    })
++
++    onDestroy(() => { request++ })
+ </script>
+ 
+ 
+ {#if backgroundHTML || $moduleBackgroundEmbedding}
+     {#if selIdState.selId > -1}
+-        {#key $ReloadGUIPointer}
+-            <div class="absolute top-0 left-0 w-full h-full">
+-                {#await ParseMarkdown(risuChatParser((backgroundHTML || '') + '\n' + ($moduleBackgroundEmbedding || ''), {chara:currentChar}), currentChar, 'back') then md} 
+-                    {@html md}
+-                {/await}
+-            </div>
+-        {/key}
++        <div class="absolute top-0 left-0 w-full h-full">
++            {#key renderedPointer}
++                {@html renderedBackground}
++            {/key}
++        </div>
+     {/if}
+ {/if}
+\ No newline at end of file
+diff --git a/src/lib/ChatScreens/Chat.svelte b/src/lib/ChatScreens/Chat.svelte
+index 47a57f6..66244c6 100644
+--- a/src/lib/ChatScreens/Chat.svelte
++++ b/src/lib/ChatScreens/Chat.svelte
+@@ -51,6 +51,7 @@
+     import { mergeTriggerChat } from './triggerResultMerge'
+     import { getChatVar } from 'src/ts/parser/chatVar.svelte'
+     import { Popover } from 'bits-ui'
++    import { isMobile } from 'src/ts/platform'
+ 
+     let viewportWidth = $state(window.innerWidth)
+     let inlineMessageActions = $derived(viewportWidth >= 640 || DBState.db.mobileMessageActionsInline === true)
+@@ -75,6 +76,8 @@
+         role?: string;
+         turnNumber?: number;
+         totalLength?: number;
++        onInitialRenderSettled?: () => void;
++        isStreamingDisplay?: boolean;
+         onReroll?: () => void;
+         onNextSwipe?: () => void;
+         unReroll?: () => void;
+@@ -108,6 +111,8 @@
+         role = null,
+         turnNumber,
+         totalLength = 0,
++        onInitialRenderSettled,
++        isStreamingDisplay = false,
+         onReroll = () => {},
+         onNextSwipe = () => {},
+         unReroll = () => {},
+@@ -145,13 +150,17 @@
+         isOptimizedStreamingMessage: boolean
+         streamingOptimizationMode: StreamingDisplayOptimizationMode
+         rawStreamingText: string
++        totalLength?: number
++        isStreamingDisplay?: boolean
+         messageGenerationInfo?: MessageGenerationInfo
+         memoryConfirmed?: boolean
+         canonicalReceipt?: CanonicalTurnReceipt
+     }){
++        isStreamingDisplay = state.isStreamingDisplay ?? false
+         isOptimizedStreamingMessage = state.isOptimizedStreamingMessage
+         streamingOptimizationMode = state.streamingOptimizationMode
+         rawStreamingText = state.rawStreamingText
++        totalLength = state.totalLength ?? totalLength
+         if (!editMode) message = state.rawStreamingText
+         messageGenerationInfo = state.messageGenerationInfo ?? null
+         memoryConfirmed = state.memoryConfirmed ?? false
+@@ -344,6 +353,24 @@
+     let displayMessage = $derived(isOptimizedStreamingMessage ? rawStreamingText : message)
+     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === 'strong')
+ 
++    // A GUI reload can also reset a message pointer. Keep both parts of the redraw key.
++    let chatReloadPointer = $derived(`${$ReloadGUIPointer}:${$ReloadChatPointer[idx] ?? 0}`)
++    let isLastMessage = $derived(idx >= 0 && idx === totalLength - 1)
++
++    function settleBodyRender() {
++        onInitialRenderSettled?.()
++        onInitialRenderSettled = undefined
++    }
++
++    // 1.0.2 reparses ChatBody in place on reloadKey (no {#key} remount), so no body snapshot is held across a redraw;
++    // the states that never render HTML still settle the initial render here.
++    $effect.pre(() => {
++        if (editMode || editTranslationMode || blankMessage || renderRawStreaming) settleBodyRender()
++        else if (bodyRoot && (translated || retranslate) && DBState.db.showTranslationLoading) settleBodyRender()
++    })
++
++    onDestroy(settleBodyRender)
++
+     function updateDisplayedMessage(){
+         if(renderRawStreaming){
+             return
+@@ -733,10 +760,6 @@
+             {language.noMessage}
+         </div>
+     {:else}
+-        {@const chatReloadPointer = `${$ReloadGUIPointer}:${$ReloadChatPointer[idx] ?? 0}`}
+-        {@const totalLengthPointer = (idx > totalLength - 6) ? totalLength : 0}
+-        <!-- chatReloadPointer is not a sum: a GUI reload resets every message pointer, so GUI+1 with pointer 1→0 kept the same key and skipped the redraw. -->
+-
+         <!-- svelte-ignore a11y_click_events_have_key_events -->
+         <!-- svelte-ignore a11y_no_static_element_interactions -->
+         <span class="text chat-width chattext prose minw-0"
+@@ -762,7 +785,7 @@
+                 {msgDisplay}
+                 {name}
+                 {bodyRoot}
+-                reloadKey={`${totalLengthPointer}|${chatReloadPointer}`}
++                reloadKey={chatReloadPointer}
+                 onRemoveInlay={!readOnly && idx >= 0 && !editMode && !translated && !isOptimizedStreamingMessage && !DBState.db.characters[selIdState.selId]?.chats[DBState.db.characters[selIdState.selId].chatPage]?.isStreaming ? removeInlayImage : undefined}
+                 modelShortName={
+                     messageGenerationInfo ? getModelInfo(messageGenerationInfo?.model).shortName : ''
+@@ -772,7 +795,10 @@
+                 bind:translating={translating}
+                 bind:retranslate={retranslate}
+                 {renderRawStreaming}
+-                {rawStreamingText} />
++                {isStreamingDisplay}
++                {isLastMessage}
++                {rawStreamingText}
++                onRenderSettled={settleBodyRender} />
+             {#if idx >= 0 && !readOnly && !editMode && !isOptimizedStreamingMessage && partialEditEnabled && (DBState.db.enableBlockPartialEdit || DBState.db.enableDragPartialEdit)}
+                 <PartialEditController
+                     messageData={message}
+@@ -1777,13 +1803,13 @@
+      onpointerdowncapture={buttonTriggerActivation.pointerdown}
+      onclickcapture={buttonTriggerActivation.click}
+      onsubmitcapture={handleFormTriggerWithin}>
+-    <div class="text-textcolor grow max-w-full sm:px-4 py-4">
++    <div class="text-textcolor grow max-w-full {isMobile ? '' : 'sm:px-4'} py-4">
+         {#if !blankMessage}
+             {@const nodeOnlyWidthClass =
+-                DBState.db.nodeOnlyStandardChatWidth === 'full' ? 'max-w-full' :
++                isMobile || DBState.db.nodeOnlyStandardChatWidth === 'full' ? 'max-w-full' :
+                 DBState.db.nodeOnlyStandardChatWidth === 'wide' ? 'max-w-6xl' :
+                 'max-w-3xl'}
+-            <div data-skin-part="message-card" class="flex flex-col w-full min-w-0 {nodeOnlyWidthClass} mx-auto py-6 px-4 sm:px-8 bg-bgcolor sm:rounded-lg">
++            <div data-skin-part="message-card" class="flex flex-col w-full min-w-0 {nodeOnlyWidthClass} mx-auto py-6 px-4 {isMobile ? '' : 'sm:px-8'} bg-bgcolor sm:rounded-lg">
+                 <!-- Header: icon + name -->
+                 <div class="flex items-center gap-3 mb-4">
+                     {@render senderIcon({rounded: DBState.db.roundIcons})}
+diff --git a/src/lib/ChatScreens/ChatBody.svelte b/src/lib/ChatScreens/ChatBody.svelte
+index 316db5b..e4b6865 100644
+--- a/src/lib/ChatScreens/ChatBody.svelte
++++ b/src/lib/ChatScreens/ChatBody.svelte
+@@ -27,7 +27,10 @@
+         reloadKey?: string
+         modelShortName: string
+         renderRawStreaming?: boolean
++        isStreamingDisplay?: boolean
++        isLastMessage?: boolean
+         rawStreamingText?: string
++        onRenderSettled?: () => void
+         onRemoveInlay?: (id: string, occurrence: number) => void
+     }
+ 
+@@ -44,12 +47,14 @@
+         reloadKey = '',
+         modelShortName = '',
+         renderRawStreaming = false,
++        isStreamingDisplay = false,
++        isLastMessage = false,
+         rawStreamingText = '',
++        onRenderSettled,
+         onRemoveInlay,
+     }: Props =  $props()
+ 
+-    // svelte-ignore non_reactive_update
+-    let lastParsed = ''
++    const translationLoading = `<div style="display:flex;justify-content:center;align-items:center;height:48px;"><div style="animation: spin 1s linear infinite; border-radius: 50%; height: 32px; width: 32px; border: 2px solid var(--color-primary); border-top: 2px solid transparent;"></div></div><style>@keyframes spin { to { transform: rotate(360deg); } }</style>`
+     let lastCharArg:string|simpleCharacterArgument = null
+     let lastChatId = -10
+ 
+@@ -75,11 +80,9 @@
+         // track 'translated' and 'retranslate' state
+         translated;
+         retranslate;
+-        let lastParsedQueue = ''
+         let mode = 'notrim' as const
+         try {
+             if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId)){
+-                lastParsedQueue = ''
+                 lastCharArg = charArg
+                 lastChatId = chatID
+                 let translateText = false
+@@ -118,10 +121,6 @@
+                 }
+             }
+             if(retranslate || translated){
+-                if (DBState.db.showTranslationLoading) {
+-                    lastParsed = `<div style="display:flex;justify-content:center;align-items:center;height:48px;"><div style="animation: spin 1s linear infinite; border-radius: 50%; height: 32px; width: 32px; border: 2px solid var(--color-primary); border-top: 2px solid transparent;"></div></div><style>@keyframes spin { to { transform: rotate(360deg); } }</style>`
+-                }
+-
+                 let transResult
+                 
+                 if(DBState.db.translatorType === 'llm' && DBState.db.translateBeforeHTMLFormatting){
+@@ -130,7 +129,6 @@
+                     data = await translateHTML(data, false, charArg, chatID, retranslate)
+                     translating = false
+                     const marked = await ParseMarkdown(data, charArg, mode, chatID, getCbsCondition())
+-                    lastParsedQueue = marked
+                     lastCharArg = charArg
+                     transResult = marked
+                 }
+@@ -139,7 +137,6 @@
+                     translating = true
+                     const translated = await postTranslationParse(await translateHTML(marked, false, charArg, chatID, retranslate))
+                     translating = false
+-                    lastParsedQueue = translated
+                     lastCharArg = charArg
+                     transResult = translated
+                 }
+@@ -148,7 +145,6 @@
+                     translating = true
+                     const translated = await translateHTML(marked, false, charArg, chatID, retranslate)
+                     translating = false
+-                    lastParsedQueue = translated
+                     lastCharArg = charArg
+                     transResult = translated
+                 }
+@@ -163,7 +159,6 @@
+                 const timingStart = performance.now()
+                 const marked = await ParseMarkdown(data, charArg, mode, chatID, getCbsCondition())
+                 debugTiming.render(idx, performance.now() - timingStart)
+-                lastParsedQueue = marked
+                 lastCharArg = charArg
+                 return marked
+             }   
+@@ -180,10 +175,6 @@
+             }
+             return await markParsing(data, charArg, chatID, (tries ?? 0) + 1)
+         }
+-        finally{
+-            //since trimMarkdown is fast, we don't need to cache it
+-            lastParsed = lastParsedQueue
+-        }
+     }
+ 
+     const checkImg = () => {
+@@ -269,6 +260,9 @@
+ 
+     let markParsingResult = $derived.by(() => {
+         reloadKey
++        // Display scripts can change output without changing the message text.
++        void isStreamingDisplay
++        void isLastMessage
+         return markParsing(msgDisplay, character, idx)
+     })
+ 
+@@ -278,16 +272,19 @@
+     }
+ </script>
+ 
+-{#if shouldRenderRawStreaming}
+-    <span class="whitespace-pre-wrap">{rawStreamingText}</span>
+-{:else}
+-    <span data-painter-body style="display: contents" use:inlayImageControls={onRemoveInlay} use:retainedChatHtml={{
+-        content: markParsingResult,
+-        format: (html) => addMetadataToElement(trimMarkdown(html), modelShortName),
+-        onRender: onHtmlRendered,
+-        pendingHtml: (translated || retranslate) && DBState.db.showTranslationLoading ? lastParsed : undefined,
+-    }}></span>
+-{/if}
++<span data-painter-body={shouldRenderRawStreaming ? undefined : ''} data-chat-raw-body={shouldRenderRawStreaming ? '' : undefined}
++    style="display: contents" use:inlayImageControls={onRemoveInlay} use:retainedChatHtml={{
++    content: shouldRenderRawStreaming ? undefined : markParsingResult,
++    rawText: shouldRenderRawStreaming ? rawStreamingText : undefined,
++    format: (html) => addMetadataToElement(trimMarkdown(html), modelShortName),
++    onRender: () => {
++        onRenderSettled?.()
++        onHtmlRendered()
++    },
++    onError: onRenderSettled,
++    onPending: onRenderSettled,
++    pendingHtml: (translated || retranslate) && DBState.db.showTranslationLoading ? translationLoading : undefined,
++}}></span>
+ 
+ <style>
+     :global(.inlay-image-control) {
+diff --git a/src/lib/ChatScreens/ChatEditInteraction.test.ts b/src/lib/ChatScreens/ChatEditInteraction.test.ts
+index 4f2b9d9..c0f4150 100644
+--- a/src/lib/ChatScreens/ChatEditInteraction.test.ts
++++ b/src/lib/ChatScreens/ChatEditInteraction.test.ts
+@@ -1,13 +1,13 @@
+ // @vitest-environment happy-dom
+ 
+ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+-import { mount, tick, unmount } from 'svelte'
++import { mount, tick, unmount, untrack } from 'svelte'
+ import { writable } from 'svelte/store'
+ import { SvelteMap } from 'svelte/reactivity'
+ import Chat from './Chat.svelte'
+ import Chats from './Chats.svelte'
+-import { DBState, selIdState } from 'src/ts/stores.svelte'
+-import { ParseMarkdown } from 'src/ts/parser/parser.svelte'
++import { DBState, ReloadChatPointer, ReloadGUIPointer, selIdState } from 'src/ts/stores.svelte'
++import { ParseMarkdown, trimMarkdown } from 'src/ts/parser/parser.svelte'
+ 
+ vi.mock('src/ts/stores.svelte', () => ({
+     DBState: { db: {} },
+@@ -61,13 +61,216 @@ vi.mock('src/ts/parser/parser.svelte', () => ({
+     resolveInlayPlaceholders: vi.fn((value: string) => value),
+     trimMarkdown: vi.fn((value: string) => value),
+ }))
+-vi.mock('src/ts/translator/translator', () => ({ getLLMCache: vi.fn(), setLLMCache: vi.fn() }))
++vi.mock('src/ts/translator/translator', () => ({ getLLMCache: vi.fn(), setLLMCache: vi.fn(), translateHTML: vi.fn() }))
+ vi.mock('src/ts/storage/database.svelte', () => ({
+     getCurrentCharacter: vi.fn(() => DBState.db.characters[0]),
+     getCurrentChat: vi.fn(() => DBState.db.characters[0].chats[0]),
+     setCurrentChat: vi.fn(),
+ }))
+ 
++describe('reloaded chat body', () => {
++    test.each(['commit', 'error', 'destroy'] as const)('keeps the live body while a reload reparses in place, until %s', async end => {
++        expect(document.querySelector('.chattext')).toBeNull()
++        mounted = mount(Chat, { target: document.body, props: {
++            message: '<p>Before</p>', name: 'Character', isLastMemory: false, idx: 0, role: 'char',
++        } })
++        await tick(); await tick(); await tick()
++
++        const body = document.querySelector<HTMLElement>('.chattext')!
++        const oldContent = body.querySelector('p')
++        expect(oldContent?.textContent).toBe('Before')
++        const box = body.parentElement!
++        box.style.setProperty('min-height', '12px', 'important')
++        Object.defineProperty(box, 'offsetHeight', { value: 216 })
++        let resolve!: (html: string) => void
++        const pending = new Promise<string>(done => { resolve = done })
++        const parser = vi.mocked(ParseMarkdown)
++        const format = vi.mocked(trimMarkdown)
++        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
++        parser.mockImplementation(() => pending)
++        try {
++            if (end === 'commit') ReloadChatPointer.update(value => ({ ...value, 0: (value[0] ?? 0) + 1 }))
++            else ReloadGUIPointer.update(value => value + 1)
++            await tick()
++            // 1.0.2 reparses on ChatBody's reloadKey without a remount: the old body stays live, no copy and no held height.
++            expect(body.querySelector('[data-painter-body] p')).toBe(oldContent)
++            expect(body.querySelector('[data-chat-body-snapshot]')).toBeNull()
++            expect(box.style.minHeight).toBe('12px')
++
++            if (end === 'destroy') {
++                await unmount(mounted!)
++                mounted = undefined
++            } else {
++                if (end === 'error') format.mockImplementationOnce(() => { throw new Error('bad format') })
++                resolve('<p>After</p>')
++                await tick(); await tick(); await tick()
++                if (end === 'commit') {
++                    expect(body.querySelector('p')?.textContent).toBe('After')
++                    expect(body.querySelector('p')).toBe(oldContent)
++                } else {
++                    expect(log).toHaveBeenCalledWith('Failed to render chat HTML', expect.any(Error))
++                    expect(body.querySelector('p')?.textContent).toBe('Before')
++                }
++            }
++            expect(body.querySelector('[data-chat-body-snapshot]')).toBeNull()
++            expect(box.style.minHeight).toBe('12px')
++            expect(box.style.getPropertyPriority('min-height')).toBe('important')
++        } finally {
++            log.mockRestore()
++            parser.mockImplementation(async value => value)
++        }
++    })
++
++    test('shows the translation loading indicator instead of an old body snapshot', async () => {
++        DBState.db.translator = 'en'
++        DBState.db.showTranslationLoading = true
++        const { translateHTML } = await import('src/ts/translator/translator')
++        const translate = vi.mocked(translateHTML)
++        translate.mockResolvedValue('<p>Translated</p>')
++        try {
++            mounted = mount(Chat, { target: document.body, props: {
++                message: '<p>Before</p>', name: 'Character', isLastMemory: false, idx: 0, role: 'char',
++            } })
++            await vi.waitFor(() => expect(document.querySelector('.chattext')?.textContent).toContain('Before'))
++            document.querySelector<HTMLButtonElement>('.button-icon-translate')!.click()
++            await vi.waitFor(() => expect(document.querySelector('.chattext')?.textContent).toContain('Translated'))
++            const body = document.querySelector('.chattext')!
++            DBState.db.autoTranslate = true
++            translate.mockImplementationOnce(() => new Promise(() => {}))
++            ReloadGUIPointer.update(value => value + 1)
++            await vi.waitFor(() => expect(body.querySelector('[data-chat-body-pending] style')?.textContent).toContain('@keyframes spin'))
++            expect(body.querySelector('[data-chat-body-snapshot]')).toBeNull()
++        } finally {
++            translate.mockReset()
++        }
++    })
++
++    test('skips raw streaming content when the GUI reloads', async () => {
++        mounted = mount(Chat, { target: document.body, props: {
++            message: 'before', name: 'Character', isLastMemory: false, idx: 0, role: 'char',
++            isOptimizedStreamingMessage: true, streamingOptimizationMode: 'strong', rawStreamingText: 'raw',
++        } })
++        await tick()
++        const body = document.querySelector<HTMLElement>('.chattext')!
++        expect(body.textContent).toContain('raw')
++        const rawSpan = body.querySelector('[data-chat-raw-body] > .whitespace-pre-wrap')!
++        expect(rawSpan.textContent).toBe('raw')
++        const box = body.parentElement!
++        box.style.display = 'block'
++        body.style.display = 'inline'
++        Object.defineProperty(box, 'offsetHeight', { value: 216 })
++        ReloadGUIPointer.update(value => value + 1)
++        await tick()
++        // In-place reparse: the raw span is the same element with the same text, and nothing holds the height.
++        expect(body.querySelector('[data-chat-raw-body] > .whitespace-pre-wrap')).toBe(rawSpan)
++        expect(rawSpan.textContent).toBe('raw')
++        expect(box.style.minHeight).toBe('')
++    })
++})
++describe('message container remount', () => {
++    test.each(['commit', 'error', 'deadline', 'unmount', 'edit'] as const)('holds only the replaced index until %s', async end => {
++        const currentCharacter = DBState.db.characters[0]
++        const state = new SvelteMap<string, any>([['messages', [{
++            role: 'char', data: '<p>Before</p><iframe></iframe><video autoplay src="old.mp4"><source src="old.mp4"></video>', chatId: 'reply',
++        }]]])
++        mounted = mount(Chats, { target: document.body, props: {
++            get messages() { return state.get('messages') },
++            get pageEnd() { return state.get('messages').length },
++            currentCharacter, currentUsername: 'User', userIcon: '', pageStart: 0,
++            onReroll: vi.fn(), unReroll: vi.fn(),
++        } })
++        await tick(); await tick(); await tick()
++
++        const container = (index: number) => document.querySelector(`[data-chat-index="${index}"]`)!
++            .closest<HTMLDivElement>('.chat-message-container')!
++        const old = container(0)
++        const height = vi.fn(() => 612)
++        Object.defineProperty(old, 'offsetHeight', { get: height })
++        const newMessage = { role: 'user', data: '<p>New index</p>', chatId: 'next' }
++        state.set('messages', [...state.get('messages'), newMessage])
++        await tick(); await tick(); await tick()
++        expect(container(1).style.minHeight).toBe('')
++        expect(container(0)).toBe(old)
++        expect(height).not.toHaveBeenCalled()
++
++        let resolve!: (html: string) => void
++        const pending = new Promise<string>(done => { resolve = done })
++        const parser = vi.mocked(ParseMarkdown)
++        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
++        parser.mockImplementation(() => pending)
++        if (end === 'deadline') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
++        try {
++            ReloadChatPointer.update(value => ({ ...value, 0: (value[0] ?? 0) + 1 }))
++            await tick()
++            const fresh = container(0)
++            expect(fresh).not.toBe(old)
++            expect(height).toHaveBeenCalledOnce()
++            expect(fresh.style.minHeight).toBe('612px')
++            const snapshot = fresh.querySelector('[data-chat-body-snapshot][inert][aria-hidden="true"]')
++            expect(snapshot?.querySelector('p')?.textContent).toBe('Before')
++            expect(snapshot?.querySelector('iframe, video[src], video[autoplay], source')).toBeNull()
++            expect(fresh.querySelector('[data-painter-body]')?.innerHTML).toBe('')
++            expect(container(1).style.minHeight).toBe('')
++
++            if (end === 'deadline') vi.advanceTimersByTime(3000)
++            else if (end === 'edit') {
++                fresh.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
++                await tick()
++                expect(fresh.querySelector('.message-edit-area')).not.toBeNull()
++            } else if (end === 'unmount') {
++                await unmount(mounted!)
++                mounted = undefined
++            } else {
++                if (end === 'error') vi.mocked(trimMarkdown).mockImplementationOnce(() => { throw new Error('bad format') })
++                resolve('<p>After</p>')
++                await tick(); await tick(); await tick()
++                if (end === 'error') expect(log).toHaveBeenCalledWith('Failed to render chat HTML', expect.any(Error))
++                else expect(fresh.querySelector('[data-painter-body]')?.innerHTML).toBe('<p>After</p>')
++            }
++            expect(fresh.style.minHeight).toBe('')
++            expect(fresh.querySelector('[data-chat-body-snapshot]')).toBeNull()
++        } finally {
++            if (end === 'deadline') vi.useRealTimers()
++            log.mockRestore()
++            parser.mockImplementation(async value => value)
++        }
++    })
++})
++
++test('refreshes the former last message while keeping the latest UI unique', async () => {
++    const currentCharacter = DBState.db.characters[0]
++    const state = new SvelteMap<string, any>()
++    const messages = Array.from({ length: 8 }, (_, i) => ({ role: 'char', data: `<p>Message ${i}</p>`, chatId: 'message-' + i }))
++    state.set('messages', messages)
++    const parse = vi.mocked(ParseMarkdown)
++    const ui = '<aside class="last-message-ui">Controls</aside>'
++    parse.mockImplementation(async (value, _character, _mode, index) =>
++        value + (index === untrack(() => state.get('messages').length) - 1 ? ui : ''))
++    try {
++        mounted = mount(Chats, { target: document.body, props: {
++            get messages() { return state.get('messages') },
++            get pageEnd() { return state.get('messages').length },
++            currentCharacter, currentUsername: 'User', userIcon: '', pageStart: 0,
++            onReroll: vi.fn(), unReroll: vi.fn(),
++        } })
++        await tick(); await tick(); await tick()
++        expect(document.querySelectorAll('.last-message-ui')).toHaveLength(1)
++        const oldBodies = Array.from(document.querySelectorAll('[data-painter-body]'))
++        expect(oldBodies).toHaveLength(8)
++        parse.mockClear()
++        state.set('messages', [...messages, { role: 'char', data: '<p>Streaming reply</p>', chatId: 'stream' }])
++        await tick(); await tick(); await tick()
++        expect(parse.mock.calls.map(call => call[3]).sort()).toEqual([7, 8])
++        expect(document.querySelectorAll('.last-message-ui')).toHaveLength(1)
++        expect(document.querySelector('[data-chat-index="8"] .last-message-ui')).not.toBeNull()
++        for (const index of [0, 1, 2, 3, 4, 5, 6]) {
++            expect(document.querySelector(`[data-chat-index="${index}"] [data-painter-body]`)).toBe(oldBodies[7 - index])
++        }
++    } finally {
++        parse.mockImplementation(async value => value)
++    }
++})
++
+ let mounted: ReturnType<typeof mount> | undefined
+ 
+ beforeEach(() => {
+@@ -195,6 +398,7 @@ describe('message edit button', () => {
+         await tick(); await tick(); await tick()
+         expect(document.querySelector('[data-chat-index="0"]')).toBe(previousReply)
+         expect(previousReply.querySelector('.chattext p')).toBe(paragraph)
++        expect(previousReply.querySelector('.chattext p')?.outerHTML).toBe(paragraph?.outerHTML)
+         expect(previousReply.querySelector('[data-hotkey-action="reroll"]')).toBeNull()
+         expect(document.querySelector('[data-chat-index="1"]')?.textContent).toContain('Next input')
+ 
+@@ -203,11 +407,41 @@ describe('message edit button', () => {
+         await tick(); await tick(); await tick()
+         expect(document.querySelector('[data-chat-index="0"]')).toBe(previousReply)
+         expect(previousReply.querySelector('.chattext p')).toBe(paragraph)
++        expect(previousReply.querySelector('.chattext p')?.outerHTML).toBe(paragraph?.outerHTML)
+         expect(previousReply.textContent).toContain('2/2')
+         previousReply.querySelector<HTMLButtonElement>('.button-icon-reroll')!.click()
+         expect(nextSwipe).toHaveBeenCalledOnce()
+     })
+ 
++    test('strong continuation replaces the old formatted body without reinserting its released snapshot', async () => {
++        DBState.db.preserveChatScrollPosition = false
++        DBState.db.streamingDisplayOptimizationMode = 'strong'
++        const character = DBState.db.characters[0]
++        const state = new SvelteMap<string, any>([['streaming', false], ['text', '<p>Before</p>']])
++        const chat = { id: 'room', get isStreaming() { return state.get('streaming') }, message: [{
++            role: 'char', chatId: 'reply', get data() { return state.get('text') },
++        }] }
++        character.chats = [chat] as any
++        mounted = mount(Chats, { target: document.body, props: {
++            messages: chat.message as any, currentCharacter: character,
++            onReroll: vi.fn(), unReroll: vi.fn(), currentUsername: 'User', userIcon: '',
++            pageStart: 0, pageEnd: 1,
++        } })
++        await tick(); await tick(); await tick()
++        const before = document.querySelector('.chattext')!
++        expect(before.querySelector('[data-painter-body] p')?.textContent).toBe('Before')
++        Object.defineProperty(before.closest('.chat-message-container')!, 'offsetHeight', { value: 216 })
++
++        state.set('streaming', true)
++        state.set('text', '<p>Before</p> continued')
++        await tick(); await tick(); await tick()
++        const after = document.querySelector('.chattext')!
++        expect(after).not.toBe(before)
++        expect(after.querySelector('[data-chat-body-snapshot]')).toBeNull()
++        expect(after.querySelector('[data-chat-raw-body]')?.textContent).toBe('<p>Before</p> continued')
++        expect(after.closest<HTMLElement>('.chat-message-container')?.style.minHeight).toBe('')
++    })
++
+     test.each([
+         ['balanced', true], ['strong', true], ['off', true], ['balanced', false],
+     ] as const)('finishes %s streaming with preserveReadingPosition=%s', async (mode, preserve) => {
+@@ -236,10 +470,25 @@ describe('message edit button', () => {
+         const messageElement = document.querySelector('[data-chat-index="0"]')
+         const readingParagraph = messageElement?.querySelector('.chattext p')
+         expect(messageElement).not.toBeNull()
+-        state.set('text', '<p>Reading here</p><p>Completed response</p>')
++        const parse = vi.mocked(ParseMarkdown)
++        let complete!: () => void
++        parse.mockClear()
++        parse.mockImplementationOnce((value) => new Promise(resolve => {
++            complete = () => resolve(value + '<p>Completed response</p>')
++        }))
++        // The final chunk is identical. No GUI pointer is advanced on this path.
+         state.set('streaming', false)
+         await tick(); await tick(); await tick()
+         const completedElement = document.querySelector('[data-chat-index="0"]')
++        expect(parse.mock.calls.map(call => call[3])).toEqual([0])
++        expect(completedElement?.textContent).toContain('Reading here')
++        expect(completedElement?.textContent).not.toContain('Completed response')
++        if (!preserve) expect(completedElement?.querySelector('[data-chat-body-snapshot][inert]')).not.toBeNull()
++        if (mode === 'strong') expect(completedElement?.querySelector('.chattext .whitespace-pre-wrap')?.textContent).toContain('<p>Reading here</p>')
++        complete()
++        await tick(); await tick(); await tick()
++        expect(completedElement?.textContent).toContain('Completed response')
++        expect(completedElement?.querySelector('[data-chat-body-snapshot]')).toBeNull()
+         if (preserve) {
+             expect(completedElement).toBe(messageElement)
+             if (mode !== 'strong') expect(completedElement?.querySelector('.chattext p')).toBe(readingParagraph)
+@@ -256,7 +505,7 @@ describe('message edit button', () => {
+         document.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+         await tick()
+         expect(document.querySelector<HTMLTextAreaElement>('.message-edit-area')?.value)
+-            .toBe(preserve ? '<p>Reading here</p><p>Post-processed response</p>' : '<p>Reading here</p><p>Completed response</p>')
++            .toBe(preserve ? '<p>Reading here</p><p>Post-processed response</p>' : '<p>Reading here</p><p>Partial</p>')
+         if (preserve) {
+             state.set('room', 'another-room')
+             await tick(); await tick(); await tick()
+diff --git a/src/lib/ChatScreens/Chats.svelte b/src/lib/ChatScreens/Chats.svelte
+index ebcaebd..70bedd3 100644
+--- a/src/lib/ChatScreens/Chats.svelte
++++ b/src/lib/ChatScreens/Chats.svelte
+@@ -1,6 +1,7 @@
+ <script lang="ts">
+     import type { character, Message, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte';
+     import { mount, onDestroy, unmount } from 'svelte';
++    import { copyChatBody, holdChatDisplay } from './retainedChatHtml'
+     import Chat from './Chat.svelte';
+     import { getCharImage } from 'src/ts/characters';
+     import { createSimpleCharacter, DBState, selectedCharID, ReloadChatPointer } from 'src/ts/stores.svelte';
+@@ -66,12 +67,16 @@
+             isOptimizedStreamingMessage: boolean
+             streamingOptimizationMode: StreamingDisplayOptimizationMode
+             rawStreamingText: string
++            totalLength: number
++            isStreamingDisplay: boolean
+             messageGenerationInfo?: Message['generationInfo']
+             memoryConfirmed?: boolean
+             canonicalReceipt?: Message['risubardCanonicalReceipt']
+         }) => void
+     }
+     let mountInstances: Map<number, ChatInstance> = new Map();
++    type ChatContainer = { hash: number; identity: string; element: HTMLDivElement; release?: () => void }
++    let containersByIndex = new Map<number, ChatContainer>();
+ 
+     //Non-cryptographic hash function to generate a unique hash for each message
+     function hashCode(str:string):number {
+@@ -94,6 +99,7 @@
+ 
+         let nextHash = 0;
+         let currentHashes: Set<number> = new Set();
++        const nextContainers = new Map<number, ChatContainer>();
+         const charImage = getCharImage(currentCharacter.image, 'css')
+         const userImage = getCharImage(userIcon, 'css')
+         const simpleChar = createSimpleCharacter(currentCharacter);
+@@ -133,6 +139,8 @@
+             const reloadPointer = reloadPointerMap[i] ?? 0;
+             const isRerollTarget = i === lastRealCharIdx;
+             const activeStreamingMessage = i === activeStreamingIndex && message.role === 'char';
++            const isStreamingDisplay = currentChat?.isStreaming === true && i === messages.length - 1 && message.role === 'char';
++            const identity = JSON.stringify([currentCharacter.chaId, currentCharacter.chatPage, currentChat?.id, message.chatId, message.role]);
+             const turnNumber = turnNavigation.turnByMessageIndex.get(i)
+             // Keep the reading DOM alive through final text and receipt updates.
+             // Reloads, swipes and structural changes still replace the message.
+@@ -150,6 +158,15 @@
+                 const b = document.createElement('div');
+                 b.setAttribute('x-hashed', currentHash.toString());
+                 b.classList.add('chat-message-container');
++                const previous = containersByIndex.get(i);
++                const old = previous?.identity === identity ? previous.element : undefined;
++                const height = old?.offsetHeight ?? 0;
++                const snapshot = old && copyChatBody(old);
++                if (height > 0) b.style.minHeight = height + 'px';
++                const release = snapshot || height > 0
++                    ? holdChatDisplay(snapshot, () => b.style.removeProperty('min-height'))
++                    : undefined;
++                nextContainers.set(i, { hash: currentHash, identity, element: b, release });
+                 const swipes = message.swipes;
+                 const swipeId = message.swipeId ?? 0;
+                 // Read the text here, not only inside the microtask: when the hash
+@@ -172,6 +189,8 @@
+                         isLastMemory: false,
+                         idx: i,
+                         totalLength: messages.length,
++                        onInitialRenderSettled: release,
++                        isStreamingDisplay,
+                         img: message.role === 'user' ? userImage : charImage,
+                         onReroll: onReroll,
+                         onNextSwipe: i === lastRealCharIdx ? onNextSwipe : () => {},
+@@ -200,6 +219,7 @@
+                     },
+ 
+                 })
++                release?.attach(b.querySelector('.chattext'));
+                 mountInstances.set(currentHash, inst);
+                 })
+                 const nextElement = nextHash === 0 ? null : chatBody.querySelector(`[x-hashed="${nextHash}"]`);
+@@ -211,6 +231,8 @@
+                 }
+             }
+             else{
++                const previous = containersByIndex.get(i);
++                if (previous?.hash === currentHash) nextContainers.set(i, previous);
+                 mountInstances.get(currentHash)?.updateRerollControls?.({
+                     rerollIcon: isRerollTarget ? 'force' : false,
+                     onNextSwipe: isRerollTarget ? onNextSwipe : () => {},
+@@ -222,6 +244,8 @@
+                     isOptimizedStreamingMessage: activeStreamingMessage,
+                     streamingOptimizationMode: performanceMode,
+                     rawStreamingText: message.data,
++                    totalLength: messages.length,
++                    isStreamingDisplay,
+                     messageGenerationInfo: message.generationInfo,
+                     memoryConfirmed: message.risubardMemoryConfirmed === true,
+                     canonicalReceipt: message.risubardCanonicalReceipt,
+@@ -245,12 +269,18 @@
+             }
+         });
+ 
++        for (const previous of containersByIndex.values()) {
++            if (!currentHashes.has(previous.hash)) previous.release?.();
++        }
+         hashes = currentHashes;
++        containersByIndex = nextContainers;
+     };
+ 
+     onDestroy(() => {
+         console.log('Unmounting Chats');
+         hashes.clear();
++        for (const container of containersByIndex.values()) container.release?.();
++        containersByIndex.clear();
+         mountInstances.forEach((inst) => {
+             unmount(inst);
+         });
+diff --git a/src/lib/ChatScreens/retainedChatHtml.test.ts b/src/lib/ChatScreens/retainedChatHtml.test.ts
+index 5555099..d08c4bf 100644
+--- a/src/lib/ChatScreens/retainedChatHtml.test.ts
++++ b/src/lib/ChatScreens/retainedChatHtml.test.ts
+@@ -1,10 +1,26 @@
+-import { describe, expect, test } from 'vitest'
+-import { retainedChatHtml } from './retainedChatHtml'
++import { describe, expect, test, vi } from 'vitest'
++import { holdChatDisplay, retainedChatHtml } from './retainedChatHtml'
+ 
+ const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+ const render = (html: string) => ({ content: Promise.resolve(html), format: (value: string) => value, onRender: () => {} })
+ 
+ describe('retainedChatHtml', () => {
++    test('discards the snapshot when released, even if the handle is retained', () => {
++        const snapshot = document.createElement('div')
++        const target = document.createElement('div')
++        const remove = vi.spyOn(snapshot, 'remove')
++        const restore = vi.fn()
++        const release = holdChatDisplay(snapshot, restore)
++        release.attach(target)
++        expect(target.firstChild).toBe(snapshot)
++        release()
++        release.attach(target)
++        release()
++        expect(target.firstChild).toBeNull()
++        expect(remove).toHaveBeenCalledOnce()
++        expect(restore).toHaveBeenCalledOnce()
++    })
++
+     test('keeps comparison copies out of the live document and patches in place', async () => {
+         const node = document.createElement('span')
+         const audio = '<audio autoplay loop><source src="a.mp3"></audio>'
+@@ -20,6 +36,99 @@ describe('retainedChatHtml', () => {
+         expect(node.querySelector('p')?.textContent).toBe('x')
+     })
+ 
++    test.each([
++        ['inserts', '<p>Alpha</p>', '<p>Alpha</p><p>New</p>'],
++        ['deletes', '<p>Alpha</p><p>Old</p>', '<p>Alpha</p>'],
++        ['inserts after a repeated tag', '<p>Tail</p>', '<p>Tail</p><p>New</p>'],
++    ])('%s paragraphs and keeps equal following nodes', async (_label, before, after) => {
++        const node = document.createElement('span')
++        const suffix = '<p>Tail</p><details><summary>Panel</summary><img src="same.png"></details><audio src="same.mp3"></audio>'
++        const action = retainedChatHtml(node, render(before + suffix))
++        await flush()
++        const tail = node.querySelector('details')!.previousElementSibling
++        const details = node.querySelector('details')!
++        const audio = node.querySelector('audio')
++        action.update(render(after + suffix))
++        await flush()
++
++        expect(details.previousElementSibling).toBe(tail)
++        expect(node.querySelector('details')).toBe(details)
++        expect(node.querySelector('audio')).toBe(audio)
++        const fresh = document.createElement('span')
++        retainedChatHtml(fresh, render(after + suffix))
++        await flush()
++        expect(node.isEqualNode(fresh)).toBe(true)
++    })
++
++    test.each([false, true])('preserves the first open details when an identical one is added (changed prefix: %s)', async changed => {
++        const node = document.createElement('span')
++        const details = '<details><summary>Panel</summary></details>'
++        const prefix = '<p>First</p>'
++        const action = retainedChatHtml(node, render(prefix + details + '<aside>End</aside>'))
++        await flush()
++        const open = node.querySelector('details')!
++        open.open = true
++        action.update(render((changed ? '<p>Changed</p>' : prefix) + details + details + '<aside>End</aside>'))
++        await flush()
++        const result = node.querySelectorAll('details')
++        expect(result).toHaveLength(2)
++        expect(result[0]).toBe(open)
++        expect(result[0].open).toBe(true)
++        expect(result[1].open).toBe(false)
++    })
++
++    test('keeps the trailing open details and whitespace when inserting a paragraph', async () => {
++        const node = document.createElement('div')
++        const prefix = '<p>First</p>\n'
++        const suffix = '<details><summary>Panel</summary></details>\n'
++        const action = retainedChatHtml(node, render(prefix + suffix))
++        await flush()
++        const details = node.querySelector('details')!
++        const trailingNewline = node.lastChild
++        details.open = true
++
++        action.update(render(prefix + '<p>Inserted</p>\n' + suffix))
++        await flush()
++        expect(node.querySelector('details')).toBe(details)
++        expect(details.open).toBe(true)
++        expect(node.lastChild).toBe(trailingNewline)
++        expect(node.innerHTML).toBe(prefix + '<p>Inserted</p>\n' + suffix.replace('<details>', '<details open="">'))
++    })
++
++    test('preserves live media resolution in the retained suffix and replaces a changed source', async () => {
++        const node = document.createElement('span')
++        const suffix = '<img src="asset.png">'
++        const action = retainedChatHtml(node, render('<p>Start</p>' + suffix))
++        await flush()
++        const img = node.querySelector('img')!
++        img.setAttribute('src', '/resolved/asset.png')
++        action.update(render('<p>Start</p><p>New</p>' + suffix))
++        await flush()
++        expect(node.querySelector('img')).toBe(img)
++        expect(img.getAttribute('src')).toBe('/resolved/asset.png')
++
++        action.update(render('<p>Start</p><p>New</p><img src="changed.png">'))
++        await flush()
++        expect(node.querySelector('img')).not.toBe(img)
++        expect(node.querySelector('img')!.getAttribute('src')).toBe('changed.png')
++    })
++
++    test('rebuilds when a renderer changes the number of live children', async () => {
++        const node = document.createElement('span')
++        const action = retainedChatHtml(node, render('<p>Before</p><aside>Tail</aside>'))
++        await flush()
++        const oldTail = node.querySelector('aside')
++        node.prepend(document.createElement('p'))
++        const html = '<p>Before</p><p>New</p><aside>Tail</aside>'
++        action.update(render(html))
++        await flush()
++        const fresh = document.createElement('span')
++        retainedChatHtml(fresh, render(html))
++        await flush()
++        expect(node.querySelector('aside')).not.toBe(oldTail)
++        expect(node.isEqualNode(fresh)).toBe(true)
++    })
++
+     test('parses comparison HTML outside the live document', async () => {
+         const parsed: Element[] = []
+         const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!
+diff --git a/src/lib/ChatScreens/retainedChatHtml.ts b/src/lib/ChatScreens/retainedChatHtml.ts
+index 70c4e10..6383869 100644
+--- a/src/lib/ChatScreens/retainedChatHtml.ts
++++ b/src/lib/ChatScreens/retainedChatHtml.ts
+@@ -1,8 +1,45 @@
+ interface ChatHtmlUpdate {
+-    content: Promise<string>
++    content?: Promise<string>
++    rawText?: string
+     format: (html: string) => string
+     onRender: () => void
++    onError?: () => void
+     pendingHtml?: string
++    onPending?: () => void
++}
++
++export function copyChatBody(source: ParentNode) {
++    const body = source.querySelector<HTMLElement>('[data-chat-body-snapshot], [data-painter-body], [data-chat-raw-body]')
++    if (!body?.hasChildNodes() || body.hasAttribute('data-chat-body-pending')) return
++    const snapshot = body.cloneNode(true) as HTMLElement
++    snapshot.removeAttribute('data-painter-body')
++    snapshot.removeAttribute('data-chat-raw-body')
++    snapshot.setAttribute('data-chat-body-snapshot', '')
++    snapshot.setAttribute('inert', '')
++    snapshot.setAttribute('aria-hidden', 'true')
++    for (const embed of snapshot.querySelectorAll('iframe, object, embed, script')) embed.remove()
++    for (const media of snapshot.querySelectorAll('audio, video')) {
++        media.removeAttribute('autoplay')
++        media.removeAttribute('src')
++        for (const child of media.querySelectorAll('source, track')) child.remove()
++    }
++    return snapshot
++}
++
++export function holdChatDisplay(snapshot: HTMLElement | undefined, restoreHeight?: () => void) {
++    const deadline = setTimeout(release, 3000)
++    function release() {
++        clearTimeout(deadline)
++        snapshot?.remove()
++        snapshot = undefined
++        restoreHeight?.()
++        restoreHeight = undefined
++    }
++    return Object.assign(release, {
++        attach(target: Element | null) {
++            if (snapshot) target?.prepend(snapshot)
++        },
++    })
+ }
+ 
+ // Compare parser output with the previous parser output, not the live DOM:
+@@ -21,14 +58,34 @@ function patchChildren(live: Element, previous: Node, next: Node) {
+         return
+     }
+ 
+-    for (let index = 0; index < Math.max(oldChildren.length, nextChildren.length); index++) {
+-        const oldChild = oldChildren[index]
+-        const nextChild = nextChildren[index]
++    let start = 0
++    let oldEnd = oldChildren.length
++    let nextEnd = nextChildren.length
++    while (start < oldEnd && start < nextEnd && oldChildren[start].isEqualNode(nextChildren[start])) start++
++    if (oldEnd !== nextEnd) {
++        while (oldEnd > start && nextEnd > start && oldChildren[oldEnd - 1].isEqualNode(nextChildren[nextEnd - 1])) {
++            oldEnd--
++            nextEnd--
++        }
++        // An identical block in the changed middle makes moving the trailing node ambiguous.
++        const middle = [...oldChildren.slice(start, oldEnd), ...nextChildren.slice(start, nextEnd)]
++        if (oldChildren.slice(oldEnd).some(tail =>
++            !(tail.nodeType === Node.TEXT_NODE && !tail.nodeValue?.trim()) &&
++            middle.some(node => tail.isEqualNode(node)))) {
++            oldEnd = oldChildren.length
++            nextEnd = nextChildren.length
++        }
++    }
++    const tail = liveChildren[oldEnd] ?? null
++    for (let index = start; index < Math.max(oldEnd, nextEnd); index++) {
++        const oldChild = index < oldEnd ? oldChildren[index] : undefined
++        const nextChild = index < nextEnd ? nextChildren[index] : undefined
+         const liveChild = liveChildren[index]
+         if (!nextChild) {
+             liveChild.parentNode!.removeChild(liveChild)
+         } else if (!oldChild) {
+-            live.appendChild(nextChild.cloneNode(true))
++            // The tail may sit inside the inline-edit wrapper (1.0.2 data-inline-run): insert beside it, in its own parent.
++            (tail?.parentNode ?? live).insertBefore(nextChild.cloneNode(true), tail)
+         } else if (!oldChild.isEqualNode(nextChild)) {
+             patchNode(liveChild, oldChild, nextChild)
+         }
+@@ -124,24 +181,47 @@ export function retainedChatHtml(node: HTMLElement, initial: ChatHtmlUpdate) {
+     let previous: Node = createParserElement()
+     let revision = 0
+ 
+-    function commit(html: string) {
++    function commit(next: HTMLElement) {
+         const savedScrolls = captureScrolledDescendants(node)
+-        const next = createParserElement()
+-        next.innerHTML = html
+         patchChildren(node, previous, next)
+         previous = next
+         if (savedScrolls.length > 0) restoreScrolledDescendants(node, savedScrolls)
+     }
+ 
++    function commitHtml(html: string) {
++        const next = createParserElement()
++        next.innerHTML = html
++        commit(next)
++    }
++
+     function update(options: ChatHtmlUpdate) {
+         const request = ++revision
+-        if (options.pendingHtml) commit(options.format(options.pendingHtml))
+-        void options.content.then(html => {
++        if (options.rawText !== undefined) {
++            const next = createParserElement()
++            const raw = next.ownerDocument.createElement('span')
++            raw.className = 'whitespace-pre-wrap'
++            raw.textContent = options.rawText
++            next.append(raw)
++            node.removeAttribute('data-chat-body-pending')
++            commit(next)
++            return
++        }
++        if (options.pendingHtml) {
++            options.onPending?.()
++            node.setAttribute('data-chat-body-pending', '')
++            commitHtml(options.format(options.pendingHtml))
++        }
++        else node.removeAttribute('data-chat-body-pending')
++        void options.content?.then(html => {
+             if (request !== revision) return
+-            commit(options.format(html))
++            commitHtml(options.format(html))
++            node.removeAttribute('data-chat-body-pending')
+             options.onRender()
+         }).catch(error => {
+-            if (request === revision) console.error('Failed to render chat HTML', error)
++            if (request === revision) {
++                options.onError?.()
++                console.error('Failed to render chat HTML', error)
++            }
+         })
+     }
+ 
+diff --git a/src/lib/SideBars/RisuBardGallery.svelte b/src/lib/SideBars/RisuBardGallery.svelte
+index 01c2ce6..35455db 100644
+--- a/src/lib/SideBars/RisuBardGallery.svelte
++++ b/src/lib/SideBars/RisuBardGallery.svelte
+@@ -63,11 +63,13 @@
+     let draftError = $state('')
+     let galleryViewportElement = $state<HTMLElement>()
+     let galleryRevision = $state(0)
++    let receivedGallery = $state(false)
+ 
+     let currentChat = $derived(chara.chats?.[chara.chatPage])
+     let gallery = $derived.by(() => {
+         void galleryRevision
+-        return chara.risuBardGallery
++        return receivedGallery && currentChat?.risuTransferMedia && currentChat.risuBardGallery
++            ? currentChat.risuBardGallery : chara.risuBardGallery
+     })
+     let slots = $derived(gallery?.slots ?? [])
+     let categories = $derived(gallery?.categories ?? [])
+@@ -111,9 +113,10 @@
+ 
+     $effect(() => {
+         if (chara.risuBardGallery) return
++        const legacyChats = (chara.chats ?? []).filter(chat => !chat.risuTransferMedia)
+         const migrated = mergeLegacyChatGalleries(
+-            chara.chats ?? [],
+-            chara.chatPage,
++            legacyChats,
++            legacyChats.indexOf(currentChat),
+             language.galleryDefaultTitle(chara.name || language.Chat),
+         )
+         if (!migrated) return
+@@ -133,7 +136,8 @@
+     }
+ 
+     function persist(nextGallery: RisuBardGallery): void {
+-        chara.risuBardGallery = nextGallery
++        if (receivedGallery && currentChat?.risuTransferMedia && currentChat.risuBardGallery) currentChat.risuBardGallery = nextGallery
++        else chara.risuBardGallery = nextGallery
+         galleryRevision += 1
+         void requestImmediateSave()
+     }
+@@ -532,6 +536,14 @@
+                     />
+                 {:else}
+                     <h2>{displayTitle}</h2>
++                    {#if currentChat?.risuTransferMedia && currentChat.risuBardGallery}
++                        <label>갤러리
++                            <select bind:value={receivedGallery} onchange={() => { selectedSlotId = ''; editingSlotId = ''; selectedSlotIds = new Set() }}>
++                                <option value={false}>캐릭터 갤러리</option>
++                                <option value={true}>받은 대화 갤러리</option>
++                            </select>
++                        </label>
++                    {/if}
+                     <button
+                         type="button"
+                         data-gallery-title-edit
+diff --git a/src/lib/SideBars/RisuBardGalleryConnections.test.ts b/src/lib/SideBars/RisuBardGalleryConnections.test.ts
+index 07d4df4..f422dee 100644
+--- a/src/lib/SideBars/RisuBardGalleryConnections.test.ts
++++ b/src/lib/SideBars/RisuBardGalleryConnections.test.ts
+@@ -56,7 +56,9 @@ describe('chat gallery connections', () => {
+     test('stores a custom gallery title and collections on the bot', () => {
+         expect(database).toMatch(/export interface character[\s\S]*?risuBardGallery\?:RisuBardGallery/)
+         expect(gallery).toContain('chara.risuBardGallery')
+-        expect(gallery).not.toContain('currentChat.risuBardGallery = nextGallery')
++        expect(gallery).toContain('if (receivedGallery && currentChat?.risuTransferMedia && currentChat.risuBardGallery)')
++        expect(gallery).toContain('else chara.risuBardGallery = nextGallery')
++        expect(gallery).toContain('받은 대화 갤러리')
+         expect(gallery).toContain('data-gallery-title-edit')
+         expect(gallery).toContain('data-gallery-title-input')
+         expect(gallery).toContain('galleryDefaultTitle')
+diff --git a/src/main.ts b/src/main.ts
+index 084490e..c72e603 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -1,4 +1,5 @@
+ import "./ts/polyfill";
++import "katex/dist/katex.min.css";
+ import "./styles.css";
+ import "./styles/nodeonly-standard.css";
+ import "core-js/actual"
+diff --git a/src/ts/viewportHeight.ts b/src/ts/viewportHeight.ts
+index 62e0be8..02094fe 100644
+--- a/src/ts/viewportHeight.ts
++++ b/src/ts/viewportHeight.ts
+@@ -31,6 +31,8 @@ export function installDynamicViewportHeight() {
+     if (typeof window === 'undefined') return
+     const vv = window.visualViewport
+     if (!vv) return
++    // The APK resizes its WebView for IME insets; it has no browser pan/lift path.
++    const embeddedAndroid = /\bRisuBardAndroid\//.test(navigator.userAgent)
+     let raf = 0
+     const isEditable = (el: Element | null) => {
+         const he = el as HTMLElement | null
+@@ -39,7 +41,7 @@ export function installDynamicViewportHeight() {
+     const apply = () => {
+         raf = 0
+         if (Math.abs(vv.scale - 1) > 0.01) return
+-        if (isEditable(document.activeElement) && window.innerHeight - vv.height > KEYBOARD_MIN_HEIGHT) return
++        if (!embeddedAndroid && isEditable(document.activeElement) && window.innerHeight - vv.height > KEYBOARD_MIN_HEIGHT) return
+         document.documentElement.style.setProperty('--risu-height-size', `${Math.round(vv.height)}px`)
+     }
+     const schedule = () => { if (!raf) raf = requestAnimationFrame(apply) }
