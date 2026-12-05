@@ -116,6 +116,34 @@ test('rv15C: asset labels and plugin settings stay out of the diagnostic list; t
     expect([...projected.missingMedia].sort()).toEqual([...['c', 'd', 'f', 'g'].map(asset), ...['3', '6'].map(i => 'inlay/' + inlay(i))].sort())
 })
 
+test('2026-12-06: a plugin-script inlay placeholder a Windows file name cannot hold is skipped only when no such inlay exists (RisuHelper)', async () => {
+    const real = '12345678-abcd-4321-8abc-9876543210ab'
+    // RisuHelper 1.2.3 shows these in UI strings of its plugin script; `${inlayId}` never matched (the `{`).
+    const script = "after: `{{inlay::<생성됨>}} (image)`, done: `인레이 등록 완료: {{inlay::${inlayId}}}`, other: '{{inlay::a/b}} {{inlayed::..}} {{inlay::x|y}}', real: '{{inlay::" + real + "}}'"
+    const refs = collectReferences({ script }, 'plugin')
+    expect([...refs.inlays].sort()).toEqual(['..', '<생성됨>', 'a/b', real, 'x|y'].sort()) // still collected exactly as before
+    expect([...refs.placeholderInlays].sort()).toEqual(['<생성됨>', 'x|y'].sort())
+    expect([...refs.citedInlays].sort()).toEqual(['..', 'a/b', real].sort())
+    const plugin = (name: string, body: string, realArg = {}) => ({ name, script: body, arguments: {}, realArg, argMeta: {}, customLink: [], enabled: true })
+    // Like the server's readInlay: ids it refuses throw, others without a file are null.
+    const serverLike = async (id: string) => { if (!id || id === '.' || id === '..' || /[/\\\0]/.test(id)) throw new Error('Invalid inlay identity'); return null }
+    const project = (plugins: unknown[], readInlay: (id: string) => Promise<unknown> = serverLike) => projectDatabase({ database: { characters: [], plugins }, vault: createVault(master), readInlay })
+    // The PC case: no file → no missing entry, no dependency, the snapshot can proceed (and the plan-time re-projection does not throw).
+    const placeholderOnly = await project([plugin('risuhelper', 'after: `{{inlay::<생성됨>}}`')])
+    expect(placeholderOnly.missing).toEqual([])
+    expect([...placeholderOnly.missingMedia]).toEqual([])
+    expect(Object.keys(placeholderOnly.desired.find((d: any) => d.type === 'plugin').dependencies).filter(k => k.startsWith('inlay'))).toEqual([])
+    // A real id and ids the server refuses keep the old rule: missing (the snapshot's own reader returns null for refused ids).
+    const snapshotReader = async () => null
+    expect([...(await project([plugin('risuhelper', script)], snapshotReader)).missing].sort()).toEqual(['inlay/..', 'inlay/a/b', 'inlay/' + real].sort())
+    // An existing inlay whose id a Windows file name cannot hold (possible on Android) stays a dependency, as before.
+    const stored = await project([plugin('risuhelper', 'x: {{inlay::x|y}}')], async (id: string) => id === 'x|y' ? { metadata: { ext: 'png', name: 'x', type: 'image' }, data: Buffer.from('image') } : null)
+    expect(stored.missing).toEqual([])
+    expect(stored.desired.find((d: any) => d.type === 'plugin').dependencies['inlay:x|y']).toBe(sha(Buffer.from('image')))
+    // The same placeholder anywhere else (plugin arguments, chat or card text) keeps the old rule: missing.
+    expect((await project([plugin('risuhelper', 'after: `{{inlay::<생성됨>}}`', { note: '{{inlay::<생성됨>}}' })])).missing).toEqual(['inlay/<생성됨>'])
+    expect(collectReferences({ message: [{ data: '{{inlay::<생성됨>}}' }] }, 'chat').placeholderInlays).toBeUndefined()
+})
 async function fixture(t: any) {
     const root = await temp(t), data = join(root, 'data'), tmp = join(root, 'tmp'); await mkdir(data); await mkdir(tmp)
     const memory = createRuntimeMemoryService(data)

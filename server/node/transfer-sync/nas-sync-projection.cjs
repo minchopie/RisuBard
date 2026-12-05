@@ -150,6 +150,14 @@ function bodyAssetPaths(text) {
     }
     return paths;
 }
+/** 2026-12-06 (PC SNAPSHOT_MISSING missingFiles=1 since 12-01, empty report): RisuHelper 1.2.3's plugin script shows the placeholder
+ *  `{{inlay::<생성됨>}}` in a UI string. As a reference it has no file, so every full snapshot failed, and its path is not a listable diagnostic.
+ *  A token in a plugin's `/script` (source code) whose id the server accepts (isSafeInlayId) but a Windows file name can never hold
+ *  (`< > " | ? *` or control characters) is still collected exactly as before, but when no such inlay exists it is skipped instead of counted
+ *  as missing (mediaDeps). An existing inlay (e.g. `x|y` stored on Android) stays a dependency, so no projection that succeeded before changes.
+ *  Ids the server refuses (`/ \ NUL`, `.`, `..`), and chat, card, module, settings and plugin argument text, keep the old rule (missing). */
+const servableInlayId = id => typeof id === 'string' && id !== '' && id !== '.' && id !== '..' && !/[\/\\\x00]/.test(id);
+const windowsPlaceholderInlayId = id => servableInlayId(id) && /[<>"|?*\x00-\x1f]/.test(id);
 /** Declared asset/inlay references, same rules as shared/play-set/snapshot.ts scan(): whole asset fields, `assets/…` substrings, inlay tokens, painter pointers. */
 function collectReferences(value, kind, pointer = '', out = {
     assets: new Set(), inlays: new Set(), diagnosticAssets: new Set(), diagnosticInlays: new Set(),
@@ -178,6 +186,7 @@ function collectReferences(value, kind, pointer = '', out = {
             }
             for (const m of field.matchAll(/\{\{(?:inlay|inlayed|inlayeddata)::([^{}]+)\}\}/g)) {
                 out.inlays.add(m[1]);
+                if (kind === 'plugin' && p === '/script' && windowsPlaceholderInlayId(m[1])) (out.placeholderInlays ??= new Set()).add(m[1]); else (out.citedInlays ??= new Set()).add(m[1]);
                 if (body) out.diagnosticInlays.add(m[1]);
             }
         } else collectReferences(field, kind, p, out);
@@ -307,8 +316,9 @@ async function projectDatabase({ database, cardOnlyMemberships = new Map(), vaul
             deps['asset:' + path] = addFile(local.path, local.hash, path);
         }
         for (const alias of [...refs.inlays].sort(compare)) {
-            const id = resolveInlay(scope, alias), inlay = await readInlay(id);
+            const placeholder = refs.placeholderInlays?.has(alias) && !refs.citedInlays?.has(alias), id = resolveInlay(scope, alias), inlay = await readInlay(id); // 2026-12-06 (see windowsPlaceholderInlayId)
             if (!inlay) {
+                if (placeholder) continue;
                 missing.push('inlay/' + id);
                 if (refs.diagnosticInlays.has(alias)) missingMedia.add('inlay/' + id);
                 continue;
