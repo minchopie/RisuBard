@@ -16,6 +16,7 @@ const { createFileKv } = require('./file-kv.cjs')
 const { androidProtector } = require('./transfer-secrets.cjs')
 const { vaultMasterStore, createVault } = require('./nas-sync-vault.cjs')
 const { readShareArchive, writeGrantArchive, deviceKeyStore } = require('./nas-sync-share.cjs')
+const { makeRevision } = require('./transfer-sync/nas-sync-core.cjs')
 
 const S = (n: string) => `SENTINEL-${n}-never-leaves-vault`
 const MASTER = Buffer.from('ab'.repeat(32), 'hex'), OTHER = Buffer.from('cd'.repeat(32), 'hex')
@@ -78,6 +79,30 @@ async function device(t: any, dav: ReturnType<typeof fixtureDav>, name: string, 
 const EMPTY = () => ({ language: 'ko', botPresets: [], modules: [], personas: [], loreBook: [], plugins: [], characters: [] })
 const TABLET = () => ({ ...EMPTY(), language: 'en', aiModel: 'gpt', openAIKey: S('openai'), characters: [{ chaId: 'card', type: 'character', name: '표본', chatPage: 0, chats: [{ id: 'chat', name: '현재', note: '', localLore: [], message: [{ role: 'char', data: '본문' }] }] }] })
 const applyAll = async (dev: any, kept: any[] = []) => { await dev.service.pull(); const plan = await dev.service.plan(); if (plan.empty) return plan; const db = dev.db(); await dev.service.arm(plan.transaction, echoOf(plan, applyPlanToDb(structuredClone(db), plan), kept)); dev.save(applyPlanToDb(db, plan)); expect((await dev.service.finish(plan.transaction, true)).state).toBe('applied'); return plan }
+/** An older app version's deletion (<= 1.0.2-ver3): one snapshot operation per cohort, including live owned chats. */
+const legacyDelete = (d: any, roots: string[]) => {
+    const store = d.service.store(), graph = store.graph, lineage = d.service.state().lineage
+    const operation = `snapshot-${randomUUID()}`, tombstones = new Map<string, any>()
+    const add = (key: string, observed: string) => {
+        const rev = graph.get(observed)
+        if (tombstones.has(key) || !rev || rev.tombstone) return
+        const variant = graph.classify(key).variants.find((v: string[]) => v.includes(observed))
+        const [domain, type, root] = key.split('\n')
+        tombstones.set(key, makeRevision({ domain, type, root, parents: variant ?? [observed], tombstone: { operation, base: observed } }))
+    }
+    for (const key of roots) {
+        const observed = Object.entries(lineage).find(([k]) => k.startsWith(key + '#'))?.[1] as string | undefined
+        if (!observed) throw new Error(`Missing observed head: ${key}`)
+        add(key, observed)
+        if (key.startsWith('library\ncharacter\n')) for (const chatRoot of graph.get(observed).content.chatIds ?? []) {
+            const childKey = `play\nchat\n${chatRoot}`
+            const child = Object.entries(lineage).find(([k]) => k.startsWith(childKey + '#'))?.[1] as string | undefined
+            if (child && graph.classify(childKey).liveHeads.includes(child)) add(childKey, child)
+        }
+    }
+    const entry = store.commit([...tombstones.values()])
+    return { committed: entry ? { sequence: entry.sequence, commitId: entry.commitId, revisions: entry.revisions.length, tombstones: tombstones.size } : null }
+}
 
 test('key sharing: request over the trusted inbox → sealed grant → install; nothing secret in any queue or export; grants bind workspace, recipient key and epoch; untrusted or generic routes never deliver a key', async t => {
     const dav = fixtureDav()
@@ -195,7 +220,7 @@ test('conflicts are listed with every observed head and resolved by an explicit 
     expect(phone.service.status().localApply).toBe(0); expect((await phone.service.conflicts()).filter((c: any) => c.root === provider.root)).toEqual([])
     // Trash: the tablet deletes its chat; restoring the cohort brings the chat back through plan → save → finish.
     const tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb)
-    expect((await tablet.service.snapshot()).committed).toMatchObject({ tombstones: 1 })
+    expect(legacyDelete(tablet, ['play\nchat\nchat']).committed).toMatchObject({ tombstones: 1 })
     const trash = await tablet.service.trashList(); expect(trash).toEqual([expect.objectContaining({ root: 'chat', type: 'chat', expired: false })])
     expect(await tablet.service.restoreTrash({ id: trash[0].id })).toMatchObject({ restored: [{ root: 'chat', type: 'chat', revision: expect.any(String) }] })
     const back = await tablet.service.plan(); expect(back.chats).toEqual([expect.objectContaining({ update: false })]); expect(back.chats[0].chat.id).toBe('chat'); expect(back.chats[0].chat.message[0].data).toBe('본문')
@@ -207,7 +232,7 @@ test('conflicts are listed with every observed head and resolved by an explicit 
 test('the chat kept open through a remote deletion can be restored (its lineage continues, the tombstone is parented) or the deletion accepted (lineage dropped)', async t => {
     const dav = fixtureDav(), tablet = await device(t, dav, 'tablet', TABLET()); tablet.service.enable({ workspaceId: 'ws', role: 'authority' }); await tablet.service.snapshot(); await tablet.service.publish()
     const phone = await device(t, dav, 'phone', EMPTY()); phone.service.enable({ workspaceId: 'ws', role: 'joining' }); await applyAll(phone)
-    const tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); await tablet.service.snapshot(); await tablet.service.publish()
+    const tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); legacyDelete(tablet, ['play\nchat\nchat']); await tablet.service.publish()
     await phone.service.pull(); const plan = await phone.service.plan()
     expect(plan.deletions).toEqual([{ kind: 'chat', characterId: 'card', id: 'chat' }])
     const kept = [{ kind: 'chat', characterId: 'card', id: 'chat' }], db = phone.db()
@@ -231,8 +256,8 @@ test('the chat kept open through a remote deletion can be restored (its lineage 
 test('local materialization intent survives an ambiguous commit (durable revisions + error); a clean failure withdraws only its own root and keeps a pre-existing one; the next plan materializes what is durable', async t => {
     const dav = fixtureDav(), tablet = await device(t, dav, 'tablet', TABLET()); tablet.service.enable({ workspaceId: 'ws', role: 'authority' })
     let tdb = tablet.db(); tdb.characters[0].chats.push({ id: 'chat2', name: '둘째', note: '', localLore: [], message: [{ role: 'char', data: '둘째' }] }); tablet.save(tdb); await tablet.service.snapshot()
-    tdb = tablet.db(); tdb.characters[0].chats = tdb.characters[0].chats.filter((c: any) => c.id !== 'chat'); tablet.save(tdb); await tablet.service.snapshot() // operation 1
-    tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); await tablet.service.snapshot() // operation 2
+    tdb = tablet.db(); tdb.characters[0].chats = tdb.characters[0].chats.filter((c: any) => c.id !== 'chat'); tablet.save(tdb); legacyDelete(tablet, ['play\nchat\nchat']) // operation 1
+    tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); legacyDelete(tablet, ['play\nchat\nchat2']) // operation 2
     const trash = await tablet.service.trashList(); expect(trash.map((t: any) => t.root).sort()).toEqual(['chat', 'chat2'])
     const first = trash.find((t: any) => t.root === 'chat'), second = trash.find((t: any) => t.root === 'chat2'), store = tablet.service.store(), original = store.commit
     // Ambiguous write: the commit lands durably, then the call reports an error → the intent stays.
@@ -261,14 +286,14 @@ test('an open sibling-branch chat hit by a remote deletion is restored as THIS c
     // Add a third branch on the phone (another local edit of the sibling would merge; instead a second local chat edit creates no new branch,
     // so use the phone's own root branch as the "other" branch and delete it independently later).
     // Tablet deletes its branch (the sibling's base) and publishes; the phone has the SIBLING open and edits it after the deletion.
-    tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); await tablet.service.snapshot(); await tablet.service.publish()
+    tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); legacyDelete(tablet, ['play\nchat\nchat']); await tablet.service.publish()
     await phone.service.pull(); const plan = await phone.service.plan()
     if (!plan.empty) { expect(plan.deletions.map((d: any) => d.id)).not.toContain('chat'); expect((await phone.service.finish(plan.transaction, false)).state).toBe('rolled-back') } // the phone's own branch is an unseen edit for that deletion
     pdb = phone.db(); pdb.characters[0].chats.find((c: any) => c.id === sibling).message.push({ role: 'user', data: '가지에서 이어서' }); phone.save(pdb)
     // Independent deletion of ANOTHER branch (the phone's own root chat) before the restore: its tombstone must not be consumed by the restore.
     const phoneHead = phone.service.state().lineage['play\nchat\nchat#chat']
     pdb = phone.db(); pdb.characters[0].chats = pdb.characters[0].chats.filter((c: any) => c.id !== 'chat'); phone.save(pdb)
-    expect((await phone.service.snapshot()).committed).toMatchObject({ tombstones: 1 })
+    expect(legacyDelete(phone, ['play\nchat\nchat']).committed).toMatchObject({ tombstones: 1 })
     const g0 = phone.service.store().graph
     const ownDeletion = (await phone.service.trashList()).find((x: any) => g0.get(x.id).tombstone.base === phoneHead); expect(ownDeletion).toBeTruthy() // the trash also lists the tablet's pulled deletion of the other branch
     expect(await phone.service.trashList()).toHaveLength(2)
@@ -496,7 +521,7 @@ test('join adoption: a chat deletion kept open during adoption keeps adoption op
     const dav = fixtureDav(), tablet = await device(t, dav, 'tablet', TABLET()); tablet.service.enable({ workspaceId: 'ws', role: 'authority' }); await tablet.service.snapshot(); await tablet.service.publish()
     const phone = await device(t, dav, 'phone', EMPTY()); phone.service.enable({ workspaceId: 'ws', role: 'joining' }); await applyAll(phone)
     await phone.service.startAdoption()
-    const tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); await tablet.service.snapshot(); await tablet.service.publish()
+    const tdb = tablet.db(); tdb.characters[0].chats = []; tablet.save(tdb); legacyDelete(tablet, ['play\nchat\nchat']); await tablet.service.publish()
     await phone.service.pull(); expect(phone.service.status().adopting).toBe(true) // a deletion waits to be applied
     const plan = await phone.service.plan(); expect(plan.deletions).toEqual([{ kind: 'chat', characterId: 'card', id: 'chat' }])
     const kept = [{ kind: 'chat', characterId: 'card', id: 'chat' }], db = phone.db()

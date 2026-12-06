@@ -20,6 +20,7 @@ const { createRuntimeMemoryService } = require('./risubard-memory-runtime.cjs')
 const { createFileKv } = require('./file-kv.cjs')
 const { androidProtector } = require('./transfer-secrets.cjs')
 const { vaultMasterStore } = require('./nas-sync-vault.cjs')
+const { makeRevision } = require('./transfer-sync/nas-sync-core.cjs')
 
 const S = (n: string) => `SENTINEL-${n}-never-leaves-vault`
 const settle = async (d: any) => {
@@ -80,11 +81,132 @@ async function device(t: any, dav: ReturnType<typeof fixtureDav>, name: string, 
     const save = (db: any) => repository.importLegacyDatabase(db, { mode: 'sync' })
     return { root, dataRoot, repository, memory, storage, inlays, service, make, save, db: () => repository.exportLegacyDatabase() }
 }
+/** An older app version's deletion (<= 1.0.2-ver3): one snapshot operation per cohort, including live owned chats. */
+const legacyDelete = (d: any, roots: string[], alongside: any[] = []) => {
+    const store = d.service.store(), graph = store.graph, lineage = d.service.state().lineage
+    const operation = `snapshot-${randomUUID()}`, tombstones = new Map<string, any>()
+    const add = (key: string, observed: string) => {
+        const rev = graph.get(observed)
+        if (tombstones.has(key) || !rev || rev.tombstone) return
+        const variant = graph.classify(key).variants.find((v: string[]) => v.includes(observed))
+        const [domain, type, root] = key.split('\n')
+        tombstones.set(key, makeRevision({ domain, type, root, parents: variant ?? [observed], tombstone: { operation, base: observed } }))
+    }
+    for (const key of roots) {
+        const observed = Object.entries(lineage).find(([k]) => k.startsWith(key + '#'))?.[1] as string | undefined
+        if (!observed) throw new Error(`Missing observed head: ${key}`)
+        add(key, observed)
+        if (key.startsWith('library\ncharacter\n')) for (const chatRoot of graph.get(observed).content.chatIds ?? []) {
+            const childKey = `play\nchat\n${chatRoot}`
+            const child = Object.entries(lineage).find(([k]) => k.startsWith(childKey + '#'))?.[1] as string | undefined
+            if (child && graph.classify(childKey).liveHeads.includes(child)) add(childKey, child)
+        }
+    }
+    const entry = store.commit([...alongside, ...tombstones.values()])
+    return { committed: entry ? { sequence: entry.sequence, commitId: entry.commitId, revisions: entry.revisions.length, tombstones: tombstones.size } : null }
+}
 const baseDb = (extra: any = {}) => ({ language: 'ko', botPresets: [{ id: 'p1', name: '프리셋', openAIKey: S('preset') }], botPresetsId: 0, modules: [{ id: 'mod', name: '모듈', lorebook: [] }], personas: [{ id: 'me', name: '나' }], loreBook: [],
     plugins: [{ name: 'plug', script: '', arguments: {}, realArg: { api_key: S('plugin') }, enabled: true, customLink: [], argMeta: {} }], enabledModules: ['mod'],
     openAIKey: S('openai'), forceReplaceUrl: 'https://proxy.example/v1', proxyKey: S('proxy'), aiModel: 'gpt', textAreaSize: 11, account: { token: S('account'), id: 'me', data: {} },
     characters: [{ chaId: 'card', type: 'character', name: '표본', image: 'assets/icon.png', chatPage: 0, oaiTTSConfig: { apiKey: S('tts'), baseURL: 'https://tts.example' },
         chats: [{ id: 'chat', name: '현재', note: '', localLore: [], scriptstate: { day: 7 }, message: [{ role: 'char', data: '본문 {{inlay::draw1}}', promptInfo: { promptText: 'private request' } }] }] }], ...extra })
+
+const unionCard = (id: string, chatId: string) => ({ chaId: id, type: 'character', name: id, chatPage: 0,
+    chats: [{ id: chatId, name: chatId, note: '', localLore: [], message: [{ role: 'char', data: chatId }] }] })
+const unionDb = (characters: any[] = [], modules: any[] = []) => ({ language: 'ko', botPresets: [], modules, personas: [], loreBook: [], plugins: [], characters })
+
+test('2026-12-06 PC case: removing a synced card and chat locally rejoins both from the NAS without deleting the tablet copy', async t => {
+    const dav = fixtureDav(), pc = await device(t, dav, 'union-pc', unionDb([unionCard('X', 'Y')]))
+    pc.service.enable({ workspaceId: 'ws-union-pc' }); await pc.service.snapshot(); await pc.service.publish()
+    const tablet = await device(t, dav, 'union-tablet', unionDb()); tablet.service.enable({ workspaceId: 'ws-union-pc' }); await applyAll(tablet)
+    expect(tablet.db().characters[0].chats.map((c: any) => c.id)).toEqual(['Y'])
+    const before = pc.service.store().state().commits.length
+    const db = pc.db(); db.characters = []; pc.save(db)
+    // 2026-12-06 user decision: cards and chats are the union of every device.
+    expect((await pc.service.snapshot()).committed).toBeNull()
+    expect(pc.service.store().state().commits).toHaveLength(before)
+    expect(pc.service.store().trash()).toEqual([])
+    await pc.service.publish(); await tablet.service.pull()
+    const peerPlan = await tablet.service.plan(); expect(peerPlan.empty).toBe(true); expect(peerPlan.deletions ?? []).toEqual([])
+    expect(tablet.db().characters.map((c: any) => c.chaId)).toEqual(['X'])
+    expect(tablet.db().characters[0].chats.map((c: any) => c.id)).toEqual(['Y'])
+    const rejoin = await settle(pc)
+    expect(rejoin.newCharacters.map((c: any) => c.chaId)).toEqual(['X'])
+    expect(rejoin.chats.map((c: any) => c.chat.id)).toEqual(['Y'])
+    expect(pc.db().characters[0].chats.map((c: any) => c.id)).toEqual(['Y'])
+    const graph = pc.service.store().graph, lineage = pc.service.state().lineage
+    expect(lineage['library\ncharacter\nX#X']).toBe(graph.classify('library\ncharacter\nX').heads[0])
+    expect(lineage['play\nchat\nY#Y']).toBe(graph.classify('play\nchat\nY').heads[0])
+    expect((await pc.service.snapshot()).committed).toBeNull()
+})
+
+test('2026-12-06 chat only: a locally removed chat remains on the tablet and rejoins the PC', async t => {
+    const dav = fixtureDav(), pc = await device(t, dav, 'union-chat-pc', unionDb([unionCard('X', 'Y')]))
+    pc.service.enable({ workspaceId: 'ws-union-chat' }); await pc.service.snapshot(); await pc.service.publish()
+    const tablet = await device(t, dav, 'union-chat-tablet', unionDb()); tablet.service.enable({ workspaceId: 'ws-union-chat' }); await applyAll(tablet)
+    const db = pc.db(); db.characters[0].chats = []; pc.save(db)
+    expect((await pc.service.snapshot()).committed).toMatchObject({ revisions: 1, tombstones: 0 }); await pc.service.publish()
+    // the card's membership revision was committed, and the absent chat keeps its lineage and waits in the rejoin queue
+    expect(pc.service.state().lineage['play\nchat\nY#Y']).toBe(pc.service.store().graph.classify('play\nchat\nY').heads[0]); expect(pc.service.state().localApply).toContain('play\nchat\nY')
+    await tablet.service.pull(); expect((await tablet.service.plan()).deletions ?? []).toEqual([])
+    expect(tablet.db().characters[0].chats.map((c: any) => c.id)).toEqual(['Y'])
+    const rejoin = await settle(pc)
+    expect(rejoin.newCharacters).toEqual([]); expect(rejoin.chats.map((c: any) => c.chat.id)).toEqual(['Y'])
+    expect(pc.db().characters[0].chats.map((c: any) => c.id)).toEqual(['Y'])
+})
+
+test('2026-12-06 additions both ways: PC and tablet each receive the other new card and chat', async t => {
+    const dav = fixtureDav(), pc = await device(t, dav, 'union-add-pc', unionDb([unionCard('X', 'Y')]))
+    pc.service.enable({ workspaceId: 'ws-union-add' }); await pc.service.snapshot(); await pc.service.publish()
+    const tablet = await device(t, dav, 'union-add-tablet', unionDb()); tablet.service.enable({ workspaceId: 'ws-union-add' }); await applyAll(tablet)
+    const pcDb = pc.db(); pcDb.characters.push(unionCard('P', 'Q')); pc.save(pcDb)
+    const tabletDb = tablet.db(); tabletDb.characters.push(unionCard('R', 'S')); tablet.save(tabletDb)
+    await pc.service.snapshot(); await tablet.service.snapshot()
+    await pc.service.publish(); await tablet.service.publish()
+    await applyAll(pc); await applyAll(tablet)
+    for (const d of [pc, tablet]) {
+        expect(d.db().characters.map((c: any) => c.chaId).sort()).toEqual(['P', 'R', 'X'])
+        expect(d.db().characters.flatMap((c: any) => c.chats.map((chat: any) => chat.id)).sort()).toEqual(['Q', 'S', 'Y'])
+    }
+})
+
+test('2026-12-06 additions to the same card on both devices: each device ends with every chat (the card membership itself may wait as a difference, as before)', async t => {
+    const dav = fixtureDav(), pc = await device(t, dav, 'union-same-pc', unionDb([unionCard('X', 'Y')]))
+    pc.service.enable({ workspaceId: 'ws-union-same' }); await pc.service.snapshot(); await pc.service.publish()
+    const tablet = await device(t, dav, 'union-same-tablet', unionDb()); tablet.service.enable({ workspaceId: 'ws-union-same' }); await applyAll(tablet)
+    const chat = (id: string) => ({ id, name: id, note: '', localLore: [], message: [{ role: 'char', data: id }] })
+    const pcDb = pc.db(); pcDb.characters[0].chats.push(chat('P1')); pc.save(pcDb)
+    const tabletDb = tablet.db(); tabletDb.characters[0].chats.push(chat('T1')); tablet.save(tabletDb)
+    await pc.service.snapshot(); await tablet.service.snapshot(); await pc.service.publish(); await tablet.service.publish()
+    await applyAll(pc); await applyAll(tablet)
+    for (const d of [pc, tablet]) expect(d.db().characters[0].chats.map((c: any) => c.id).sort()).toEqual(['P1', 'T1', 'Y'])
+    // Another cycle on both devices changes nothing that was played: no chat is lost and nothing is deleted.
+    for (const d of [pc, tablet]) { await d.service.snapshot(); await d.service.publish() }
+    for (const d of [pc, tablet]) { const plan = await applyAll(d); expect(plan.deletions ?? []).toEqual([]) }
+    for (const d of [pc, tablet]) expect(d.db().characters[0].chats.map((c: any) => c.id).sort()).toEqual(['P1', 'T1', 'Y'])
+})
+
+test('2026-12-06 unchanged module rule: removing a module still tombstones it and deletes it on the peer', async t => {
+    const dav = fixtureDav(), pc = await device(t, dav, 'union-module-pc', unionDb([unionCard('X', 'Y')], [{ id: 'mod', name: 'Module', lorebook: [] }]))
+    pc.service.enable({ workspaceId: 'ws-union-module' }); await pc.service.snapshot(); await pc.service.publish()
+    const tablet = await device(t, dav, 'union-module-tablet', unionDb()); tablet.service.enable({ workspaceId: 'ws-union-module' }); await applyAll(tablet)
+    const db = pc.db(); db.modules = []; pc.save(db)
+    expect((await pc.service.snapshot()).committed).toMatchObject({ tombstones: 1 })
+    await pc.service.publish(); await tablet.service.pull()
+    const plan = await tablet.service.plan(); expect(plan.deletions).toEqual([{ kind: 'module', id: 'mod' }])
+    await settle(tablet); expect(tablet.db().modules).toEqual([])
+})
+
+test('2026-12-06 service snapshot skips a nonexistent plugin inlay placeholder but still reports a missing chat inlay', async t => {
+    const plugin = { name: 'RisuHelper', script: '{{inlay::<생성됨>}}', arguments: {}, realArg: {}, enabled: true, customLink: [], argMeta: {} }
+    const d = await device(t, fixtureDav(), 'plugin-inlay-placeholder', unionDb([], []))
+    const db = d.db(); db.plugins = [plugin]; d.save(db)
+    d.service.enable({ workspaceId: 'ws-plugin-placeholder' })
+    expect((await d.service.snapshot()).committed).toMatchObject({ tombstones: 0 })
+    const withMissingChat = d.db(); withMissingChat.characters = [unionCard('X', 'Y')]
+    withMissingChat.characters[0].chats[0].message[0].data = '{{inlay::missing-chat-inlay}}'; d.save(withMissingChat)
+    await expect(d.service.snapshot()).rejects.toMatchObject({ code: 'SNAPSHOT_MISSING', detail: { missingFiles: 1 } })
+})
 
 test('snapshot retries join the running capture across HTTP and direct callers, then allow a fresh capture', async t => {
     let release!: () => void, reads = 0
@@ -652,7 +774,7 @@ test('a container deletion based on an older observed child stays delete-pending
     await tablet.service.pull(); expect(tablet.service.store().pendingApply()).toHaveLength(1)
     // Tablet user deletes the character (and so its chat) based on what they observed, then snapshots.
     const deleted = tablet.db(); deleted.characters = []; tablet.save(deleted)
-    const snap = await tablet.service.snapshot(); expect(snap.committed.tombstones).toBe(2)
+    const snap = legacyDelete(tablet, ['library\ncharacter\ncard', 'play\nchat\nchat']); expect(snap.committed.tombstones).toBe(2)
     await tablet.service.publish()
     // Phone: the character root is deleted but its chat has a live head the tablet never saw → container delete-pending, chat kept.
     await phone.service.pull(); const plan = await phone.service.plan()
@@ -887,7 +1009,8 @@ test('identity-intact restore: A backed up → B applied → A restored with its
     expect(lineageFileA.lineage).toEqual(tablet.service.state().lineage); const atA = now(); clock += 60_000
     // State B (seq 3): the chat edited, chat2 deleted, language en, a module added.
     db = tablet.db(); db.characters[0].chats[0].message.push({ role: 'user', data: 'B에서 추가' }); db.characters[0].chats = db.characters[0].chats.filter((c: any) => c.id !== 'chat2'); db.language = 'en'; db.modules.push({ id: 'late', name: '나중 모듈', lorebook: [] }); tablet.save(db)
-    expect((await tablet.service.snapshot()).committed).toMatchObject({ sequence: 3, tombstones: 1 })
+    expect((await tablet.service.snapshot()).committed).toMatchObject({ sequence: 3, tombstones: 0 })
+    expect(legacyDelete(tablet, ['play\nchat\nchat2']).committed).toMatchObject({ sequence: 4, tombstones: 1 })
     const s = tablet.service.store(), lineageB = tablet.service.state().lineage, chatKey = 'play\nchat\nchat#chat'
     const bChat = lineageB[chatKey]; expect(s.graph.classify('play\nchat\nchat2').state).toBe('deleted')
     const settingsKey = Object.keys(lineageB).find(k => k.startsWith('settings\n') && 'language' in (s.graph.get(lineageB[k])?.content ?? {}))!, bSettings = lineageB[settingsKey]
@@ -903,7 +1026,7 @@ test('identity-intact restore: A backed up → B applied → A restored with its
     tablet.save(backupA)
     expect(existsSync(join(tablet.dataRoot, 'nas-sync', 'identity.json'))).toBe(true)
     const snap = await tablet.service.snapshot()
-    expect(snap.provenance).toBe('restored-backup'); expect(snap.restore).toEqual(mark); expect(snap.committed).toMatchObject({ sequence: 4, tombstones: 0 })
+    expect(snap.provenance).toBe('restored-backup'); expect(snap.restore).toEqual(mark); expect(snap.committed).toMatchObject({ sequence: 5, tombstones: 0 })
     const lineageR = tablet.service.state().lineage
     expect(s.graph.revisions().filter((r: any) => r.parents.includes(bChat) || r.parents.includes(bSettings))).toEqual([]) // nothing descends from B
     // chat: A's content is re-published as a restored revision continuing A's recorded base; B stays a sibling head.
@@ -1678,7 +1801,7 @@ test('upstream .84 automatic trash backup (trashTime copy with a fresh id-less e
     await assertNoSentinel(sender.dataRoot)
 })
 
-test('a previously published card trashed locally: no tombstone, lineage/heads/media kept; a peer edit waits as local-edit, untrash resumes the same ancestry, explicit deletion is still a deletion', async t => {
+test('a previously published card trashed locally: no tombstone, lineage/heads/media kept; a peer edit waits as local-edit, untrash resumes the same ancestry, local absence rejoins the union', async t => {
     const dav = fixtureDav(), tablet = await seedTablet(t, dav)
     const phone = await device(t, dav, 'trash-phone', EMPTY_DB()); phone.service.enable({ workspaceId: 'ws-fixture' }); await applyAll(phone)
     const graph = tablet.service.store().graph, ck = 'library\ncharacter\ncard', chk = 'play\nchat\nchat'
@@ -1714,12 +1837,14 @@ test('a previously published card trashed locally: no tombstone, lineage/heads/m
     const chatHeads = graph.classify(chk).heads; expect(chatHeads).toHaveLength(1); expect(graph.get(chatHeads[0]).parents).toEqual(appliedChat); expect(graph.isAncestor(before.chat[0], chatHeads[0])).toBe(true)
     expect((await tablet.service.publish()).failed).toEqual([]); await applyAll(phone)
     expect(phone.db().characters[0].chats[0].message).toHaveLength(2)
-    // Removing the card from the database is still an explicit deletion with its cohort.
+    // 2026-12-06 user decision: cards and chats are the union of every device.
     const deleted = tablet.db(); deleted.characters = []; tablet.save(deleted)
-    expect((await tablet.service.snapshot()).committed).toMatchObject({ tombstones: 2 }); expect(tablet.service.store().trash()).toHaveLength(2)
-    expect(graph.classify(ck).state).toBe('deleted'); expect(graph.classify(chk).state).toBe('deleted')
+    expect((await tablet.service.snapshot()).committed).toBeNull(); expect(tablet.service.store().trash()).toEqual([])
+    expect(graph.classify(ck).state).toBe('live'); expect(graph.classify(chk).state).toBe('live')
     expect((await tablet.service.publish()).failed).toEqual([]); await phone.service.pull(); const removal = await phone.service.plan()
-    expect(removal.deletions).toEqual(expect.arrayContaining([{ kind: 'character', id: 'card' }, { kind: 'chat', characterId: 'card', id: 'chat' }])); expect(removal.pending).toEqual([])
+    expect(removal.deletions ?? []).toEqual([]); expect(phone.db().characters[0].chats).toHaveLength(1)
+    const rejoin = await settle(tablet)
+    expect(rejoin.newCharacters.map((c: any) => c.chaId)).toEqual(['card']); expect(rejoin.chats.map((c: any) => c.chat.id)).toEqual(['chat'])
     await assertNoSentinel(tablet.dataRoot); await assertNoSentinel(phone.dataRoot)
 })
 
@@ -2009,7 +2134,7 @@ test('the trash lists the newest three deletions by name and refuses to restore 
     d.service.enable({ workspaceId: 'ws-trash' }); await d.service.snapshot()
     // The character renamed before its deletion is listed under its last name.
     clock += 1000; const renamed = d.db(); renamed.characters[3].name = '새이름4'; d.save(renamed); await d.service.snapshot()
-    for (const n of [1, 2, 3, 4]) { clock += 1000; const db = d.db(); db.characters = db.characters.filter((c: any) => c.chaId !== `card${n}`); d.save(db); await d.service.snapshot() }
+    for (const n of [1, 2, 3, 4]) { clock += 1000; const db = d.db(); db.characters = db.characters.filter((c: any) => c.chaId !== `card${n}`); d.save(db); legacyDelete(d, [`library\ncharacter\ncard${n}`]) }
     const store = d.service.store(), all = Object.keys(store.state().trash)
     const listed = store.trash().map((x: any) => x.root).sort()
     expect(listed).toEqual(['card2', 'card3', 'card4', 'chat2', 'chat3', 'chat4'])
@@ -2027,13 +2152,16 @@ test('a chat deleted in the same snapshot as its character rename is listed unde
     const card = { chaId: 'card5', type: 'character', name: '옛이름', chatPage: 0, chats: [{ id: 'chat5', name: '대화5', note: '', localLore: [], scriptstate: {}, message: [{ role: 'char', data: '본문' }] }, { id: 'chat6', name: '대화6', note: '', localLore: [], scriptstate: {}, message: [{ role: 'char', data: '본문6' }] }] }
     const d = await device(t, fixtureDav(), 'trash-rename', baseDb({ characters: [card] }))
     d.service.enable({ workspaceId: 'ws-trash-rename' }); await d.service.snapshot()
-    clock += 1000; const db = d.db(); db.characters[0].name = '새이름'; db.characters[0].chats = db.characters[0].chats.filter((c: any) => c.id !== 'chat5'); d.save(db); await d.service.snapshot()
+    clock += 1000; const db = d.db(); db.characters[0].name = '새이름'; db.characters[0].chats = db.characters[0].chats.filter((c: any) => c.id !== 'chat5'); d.save(db)
+    const graph = d.service.store().graph, old = graph.get(graph.classify('library\ncharacter\ncard5').liveHeads[0])
+    const renamed = makeRevision({ domain: 'library', type: 'character', root: 'card5', parents: [old.id], content: { ...old.content, name: '새이름' }, dependencies: old.dependencies })
+    legacyDelete(d, ['play\nchat\nchat5'], [renamed])
     expect((await d.service.trashList()).map((x: any) => x.title)).toEqual(['새이름 · 대화5'])
 })
 
 // Revision metadata (name/chatIds) behind trash, conflict and overview titles is read on the shared reader thread, verified, cached by id.
 const readerCard = (chaId: string, name: string, chats: string[]) => ({ chaId, type: 'character', name, chatPage: 0, chats: chats.map(id => ({ id, name: `대화-${id}`, note: '', localLore: [], scriptstate: {}, message: [{ role: 'char', data: `본문-${id}` }] })) })
-const dropChat = async (d: any, id: string) => { clock += 1000; const db = d.db(); db.characters[0].chats = db.characters[0].chats.filter((c: any) => c.id !== id); d.save(db); await d.service.snapshot() }
+const dropChat = async (d: any, id: string) => { clock += 1000; const db = d.db(); db.characters[0].chats = db.characters[0].chats.filter((c: any) => c.id !== id); d.save(db); legacyDelete(d, [`play\nchat\n${id}`]) }
 const renameCard = async (d: any, name: string) => { clock += 1000; const db = d.db(); db.characters[0].name = name; d.save(db); await d.service.snapshot() }
 const titles = async (d: any) => (await d.service.trashList()).map((x: any) => x.title).sort()
 
@@ -2530,15 +2658,16 @@ test('chats-only scope (1): a snapshot publishes only chats, reads no card asset
     expect(lastCommitRoots(tablet)).not.toContain('play/chat/chat') // a chats-only head asks for no pins: equal content is that head
     expect(reads.filter(k => k.startsWith('assets/')).length).toBeGreaterThan(0)
 })
-test('chats-only scope (2): switching from all to chats deletes nothing — no tombstone right after the switch, nor for a card, module or plugin removed here; a chat deleted under a card that is still here is a deletion', async t => {
+test('chats-only scope (2): switching from all to chats deletes nothing — no tombstone for a card, module, plugin or chat removed here', async t => {
     const dav = fixtureDav(), tablet = await seedTablet(t, dav)
     await tablet.service.setSyncScope({ scope: 'chats' })
     expect((await tablet.service.snapshot()).committed).toBeNull() // switch alone: no revision, no tombstone
     const added = tablet.db(); added.characters[0].chats.push({ id: 'chat2', name: '둘째', note: '', localLore: [], message: [{ role: 'user', data: '둘째 대화' }] }); tablet.save(added)
     expect((await tablet.service.snapshot()).committed).toMatchObject({ revisions: 1, tombstones: 0 })
     const removedChat = tablet.db(); removedChat.characters[0].chats = removedChat.characters[0].chats.filter((c: any) => c.id !== 'chat2'); tablet.save(removedChat)
-    expect((await tablet.service.snapshot()).committed).toMatchObject({ tombstones: 1 })
-    expect(lastCommitRoots(tablet)).toEqual(['play/chat/chat2 (deleted)'])
+    // 2026-12-06 user decision: cards and chats are the union of every device.
+    expect((await tablet.service.snapshot()).committed).toBeNull()
+    expect(tablet.service.store().graph.classify('play\nchat\nchat2').state).toBe('live')
     // The card, the module and the plugin vanish here (e.g. a card re-imported under another id): nothing is deleted on the NAS.
     const gone = tablet.db(); gone.characters = []; gone.modules = []; gone.plugins = []; gone.enabledModules = []; tablet.save(gone)
     expect((await tablet.service.snapshot()).committed).toBeNull()
@@ -2549,7 +2678,7 @@ test('chats-only scope (2): switching from all to chats deletes nothing — no t
     await tablet.service.publish(); await applyAll(phone)
     expect(phone.db().characters.map((c: any) => c.chaId)).toEqual(['card'])
     expect(phone.db().modules.map((m: any) => m.id)).toEqual(['mod'])
-    expect(phone.db().characters[0].chats.map((c: any) => c.id)).toEqual(['chat'])
+    expect(phone.db().characters[0].chats.map((c: any) => c.id).sort()).toEqual(['chat', 'chat2'])
 })
 
 test('chats-only scope (3): a chats-only phone whose card with the same id differs receives the chats (no pin compared), keeps its own card, module and settings, acknowledges everything and publishes nothing back; its plan check reads no card asset', async t => {

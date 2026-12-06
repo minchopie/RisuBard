@@ -965,7 +965,14 @@ function createNasSyncService({ dataRoot, readDatabase, memory, storage, readCol
             // whose owning card is not here (removing a card is outside this scope); a chat deleted under a card that is still here is a deletion.
             const outOfScope = k => { if (!scoped) return false; if (!k.startsWith('play\n')) return true; const owner = pinOwner(s.graph.get(lineage[k])); return !owner || !(original.characters ?? []).some(c => c.chaId === owner); };
             const present = new Set([...projection.desired.map(d => d.lineageKey), ...Object.keys(lineage).filter(k => preserved.has(k.split('#')[0]) || outOfScope(k))]), operation = `snapshot-${randomUUID()}`, tombstones = new Map();
-            const vanished = restored ? [] : Object.entries(lineage).filter(([k, head]) => !present.has(k) && s.graph.get(head) && !s.graph.get(head).tombstone && !k.startsWith('settings\n'));
+            // 2026-12-06 user decision (cards and chats are the union of every device: "pc는 pc대화로, 테블릿을 테블릿대화로 각자 추가 되게 해줘.
+            // 양쪽에서 플레이 할 수 있게"): a card or a chat missing on THIS device is never a deletion for the other devices. It gets no
+            // tombstone, its lineage stays, and its root is queued (localApply) so the next plan adds it back here from the NAS heads, like any
+            // card or chat another device published. Modules, plugins and settings items keep the deletion rule above.
+            const unionRoot = k => k.startsWith('library\ncharacter\n') || k.startsWith('play\nchat\n');
+            const absent = restored ? [] : Object.entries(lineage).filter(([k, head]) => !present.has(k) && s.graph.get(head) && !s.graph.get(head).tombstone && !k.startsWith('settings\n'));
+            const vanished = absent.filter(([k]) => !unionRoot(k)), rejoin = [...new Set(absent.filter(([k]) => unionRoot(k)).map(([k]) => k.split('#')[0]))];
+            if (rejoin.length) manifest.transact(x => { x.localApply ??= []; for (const k of rejoin) if (!x.localApply.includes(k)) x.localApply.push(k); });
             const dropped = restored ? Object.keys(lineage).filter(k => !present.has(k)) : [];
             const tombstoneOf = (key, observed) => {
                 const [domain, type, rootId] = key.split('\n'), c = s.graph.classify(key), rev = s.graph.get(observed);

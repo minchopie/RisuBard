@@ -7,6 +7,7 @@ import fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fixtureDav } from './nas-sync-dav-fixture'
 const require = createRequire(import.meta.url)
@@ -17,6 +18,7 @@ const { createNasSyncService } = require('./nas-sync-service.cjs')
 const { createRuntimeMemoryService } = require('./risubard-memory-runtime.cjs')
 const { androidProtector } = require('./transfer-secrets.cjs')
 const { vaultMasterStore } = require('./nas-sync-vault.cjs')
+const { makeRevision } = require('./transfer-sync/nas-sync-core.cjs')
 const DEVICE_KEY = '11'.repeat(32), MASTER = Buffer.from('ab'.repeat(32), 'hex')
 
 test('sync routes: auth and default-disabled; the write gate with no plan and with a real pending plan; a DB snapshot restore marks sync', async t => {
@@ -209,7 +211,13 @@ test('a cold trash listing over a large card history runs on the reader thread: 
     const seed = createNasSyncService({ dataRoot, readDatabase: async () => repository.exportLegacyDatabase(), memory: createRuntimeMemoryService(dataRoot), storage: kv, secrets: {}, fetch: () => { throw new Error('No network permitted') }, protect: androidProtector(DEVICE_KEY) })
     seed.enable({ workspaceId: 'ws-http-trash' }); await seed.snapshot()
     for (let n = 1; n <= 80; n++) { const db = repository.exportLegacyDatabase(); db.characters[0].name = `이름${n}`; db.characters[0].desc = filler + n; save(db); await seed.snapshot() }
-    for (const id of ['h1', 'h2', 'h3']) { const db = repository.exportLegacyDatabase(); db.characters[0].chats = db.characters[0].chats.filter((c: any) => c.id !== id); save(db); await seed.snapshot() }
+    // An older app version's deletion (<= 1.0.2-ver3): one snapshot operation per removed chat.
+    for (const id of ['h1', 'h2', 'h3']) {
+        const db = repository.exportLegacyDatabase(); db.characters[0].chats = db.characters[0].chats.filter((c: any) => c.id !== id); save(db)
+        const key = `play\nchat\n${id}`, observed = seed.state().lineage[`${key}#${id}`], graph = seed.store().graph
+        const variant = graph.classify(key).variants.find((v: string[]) => v.includes(observed))
+        seed.store().commit([makeRevision({ domain: 'play', type: 'chat', root: id, parents: variant ?? [observed], tombstone: { operation: `snapshot-${randomUUID()}`, base: observed } })])
+    }
     kv.kvSet('database/database.bin', encodeRisuSaveLegacyBuffer(repository.exportLegacyDatabase())); kv.kvSet('database/canonical-projection-revision', Buffer.from(repository.getProjectionRevision()))
     await fs.writeFile(join(dataRoot, '__password'), 'synthetic-sync-test')
     // The seeding service is not used again: from here the server process is the only writer.
