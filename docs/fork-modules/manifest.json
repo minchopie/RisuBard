@@ -4859,9 +4859,9 @@
       "path": "patchnote/1.0.2-ver4.md",
       "module": "history-docs",
       "kind": "files",
-      "sha256": "5bddcd5e21a59f5da318b99c13bfc2cdb62db4061a41cb0e41f9d876378e5ce3",
-      "contentSha256": "5bddcd5e21a59f5da318b99c13bfc2cdb62db4061a41cb0e41f9d876378e5ce3",
-      "bytes": 1766
+      "sha256": "7489fb5254fefab07387aff0688b0894c4f5ad2d592191b66e5238f399373776",
+      "contentSha256": "7489fb5254fefab07387aff0688b0894c4f5ad2d592191b66e5238f399373776",
+      "bytes": 1993
     },
     {
       "path": "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
