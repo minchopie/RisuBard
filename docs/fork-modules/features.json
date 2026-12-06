@@ -286,6 +286,7 @@
       "name": "모델 요청·번역·로그 호환",
       "hosts": [
         "server/node/logs.cjs",
+        "server/node/request-logs.cjs",
         "server/node/request-logs.test.ts",
         "src/ts/preset/adapter/buildRequest.ts",
         "src/ts/preset/adapter/openaiCompatible.test.ts",
@@ -480,7 +481,9 @@
         "src/ts/plugins/pluginData.ts",
         "src/ts/plugins/pluginData.svelte.test.ts",
         "src/ts/plugins/pluginReadPaths.svelte.test.ts",
-        "server/node/server-shutdown-guard.test.ts"
+        "server/node/server-shutdown-guard.test.ts",
+        "src/ts/process/lorebookStickyReset.ts",
+        "src/ts/process/lorebookStickyReset.test.ts"
       ]
     },
     {
@@ -675,6 +678,7 @@
         "docs/fork-modules/compat/v0.9.92/transfer-sync.patch",
         "docs/fork-modules/WEEKLY-20261202.md",
         "patchnote/1.0.2-ver1.md",
+        "patchnote/1.0.2-ver3.md",
         "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
         "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
         "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
@@ -785,7 +789,7 @@
         {
           "module": "model-compat",
           "path": "docs/fork-modules/compat/v0.9.103/model-compat.patch",
-          "sourceSha256": "b083f884c3f80476e19dce9cd67deec3a805dc7ed3f28eddbe927e4655ab39f4"
+          "sourceSha256": "5347fa579924adb0cacc64ae12865a47df69df6fe5d9112af73b957044d85845"
         },
         {
           "module": "storage-recovery",
@@ -819,7 +823,7 @@
         {
           "module": "host-bridges",
           "path": "docs/fork-modules/compat/v1.0.2/host-bridges.patch",
-          "sourceSha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571",
+          "sourceSha256": "94131e009017a98956b7ed02151c49504b9f5d2911a7473376c4c394e3589c9f",
           "targetHosts": [
             {
               "path": "src/ts/characterUpdate.ts",

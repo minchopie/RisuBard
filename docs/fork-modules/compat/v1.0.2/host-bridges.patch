@@ -862,7 +862,7 @@ index cddf8cc..d57d5ca 100644
          },
          addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string }>, options?: PluginV2ProviderOptions) => {
 diff --git a/src/ts/process/lorebookStablePrefix.test.ts b/src/ts/process/lorebookStablePrefix.test.ts
-index b6eb6fa..83a8873 100644
+index b6eb6fa..baf514c 100644
 --- a/src/ts/process/lorebookStablePrefix.test.ts
 +++ b/src/ts/process/lorebookStablePrefix.test.ts
 @@ -1,5 +1,6 @@
@@ -873,7 +873,7 @@ index b6eb6fa..83a8873 100644
  
  const cards = (...types: string[]) => types.map((type) => ({ type }))
  const lore = (over: Record<string, unknown> = {}, entry: Record<string, unknown> = { alwaysActive: true, mode: 'normal' }) => ({
-@@ -52,3 +53,226 @@ describe('isStableAlwaysActiveLore', () => {
+@@ -52,3 +53,236 @@ describe('isStableAlwaysActiveLore', () => {
          expect(isStableAlwaysActiveLore(lore({}, { alwaysActive: true, mode: 'child' }))).toBe(false)
      })
  })
@@ -950,11 +950,21 @@ index b6eb6fa..83a8873 100644
 +
 +describe('P3 native merge and trim safety', () => {
 +    const p = (content: string, extra = {}) => ({ role: 'system', content, ...extra })
-+    it('uses exact fallback for zero promoted, all promoted, and empty rendered remainder', () => {
++    it('uses exact fallback for zero promoted and accepts an empty rendered remainder', () => {
 +        const a = p('fixed'), b = p('variable'), empty = p('  ')
 +        expect(canPrependArgonLore([a, b], [])).toBe(false)
-+        expect(canPrependArgonLore([a, b], [a, b])).toBe(false)
-+        expect(canPrependArgonLore([a, empty], [a])).toBe(false)
++        expect(canPrependArgonLore([a, b], [a, b])).toBe(true)
++        expect(canPrependArgonLore([a, empty], [a])).toBe(true)
++    })
++    it('keeps the history header bytes and position when keyword lore appears or disappears', () => {
++        const fixed = [p('fixed one'), p('fixed two')]
++        const keyword = p('keyword lore')
++        const header = '<!--MGE_ARGON_HISTORY_V1_BEGIN-->\nPrevious fixture'
++        const render = (active: ReturnType<typeof p>[]) => {
++            expect(canPrependArgonLore(active, fixed)).toBe(true)
++            return fixed.map(item => item.content).join('\n\n') + '\n\n' + header
++        }
++        expect(render([...fixed, keyword])).toBe(render(fixed))
 +    })
 +    it('accepts a selected last source without inventing a following delimiter', () => {
 +        const a = p('variable'), b = p('fixed')
@@ -1077,7 +1087,7 @@ index b6eb6fa..83a8873 100644
 +        const v = p('variable'), s = p('setting fixture')
 +        same(chooseArgonStableLore([v, s], [], [s]), [s])
 +        expect(header([s])).toBe('setting fixture\n\nheader fixture')
-+        same(chooseArgonStableLore([s], [], [s]), [])
++        same(chooseArgonStableLore([s], [], [s]), [s])
 +    })
 +    it('checks trim endpoints by original position for a reordered moved list', () => {
 +        // The last original prompt had its trailing space trimmed; first in the header it would become internal text.
@@ -1101,7 +1111,7 @@ index b6eb6fa..83a8873 100644
 +    })
 +})
 diff --git a/src/ts/process/lorebookStablePrefix.ts b/src/ts/process/lorebookStablePrefix.ts
-index 4118953..959d29c 100644
+index 4118953..17e8c24 100644
 --- a/src/ts/process/lorebookStablePrefix.ts
 +++ b/src/ts/process/lorebookStablePrefix.ts
 @@ -1,16 +1,22 @@
@@ -1202,7 +1212,7 @@ index 4118953..959d29c 100644
 +    const moved = stable.filter(p => p.content.trim())
 +    const selected = new Set(moved)
 +    const remaining = active.filter(p => !selected.has(p))
-+    if (!moved.length || !remaining.length) return false
++    if (!moved.length) return false
 +    // Each moved prompt must be a distinct prompt of the original list.
 +    if (selected.size !== moved.length || moved.length + remaining.length !== active.length) return false
 +    const first = active[0]
@@ -1211,11 +1221,11 @@ index 4118953..959d29c 100644
 +    // and text a native endpoint trim removed before must not become internal text.
 +    if (moved[0].content !== moved[0].content.trimStart()) return false
 +    if (selected.has(first) && first.content !== first.content.trimStart()) return false
-+    if (remaining[0] !== first && remaining[0].content !== remaining[0].content.trimStart()) return false
++    if (remaining.length && remaining[0] !== first && remaining[0].content !== remaining[0].content.trimStart()) return false
 +    const last = active[active.length - 1]
 +    const remainingLast = remaining[remaining.length - 1]
 +    if (selected.has(last) && last.content !== last.content.trimEnd()) return false
-+    if (remainingLast !== last && remainingLast.content !== remainingLast.content.trimEnd()) return false
++    if (remainingLast && remainingLast !== last && remainingLast.content !== remainingLast.content.trimEnd()) return false
 +    return true
 +}
 +
@@ -1284,16 +1294,18 @@ index 4118953..959d29c 100644
      const firstChat = template.findIndex((card) => card.type === 'chat')
      const firstLorebook = template.findIndex((card) => card.type === 'lorebook')
 diff --git a/src/ts/process/prompt.ts b/src/ts/process/prompt.ts
-index d7a4332..219ce8c 100644
+index d7a4332..16c6313 100644
 --- a/src/ts/process/prompt.ts
 +++ b/src/ts/process/prompt.ts
-@@ -15,6 +15,9 @@ export type PromptSettings = {
+@@ -15,6 +15,11 @@ export type PromptSettings = {
      customChainOfThought?: boolean
      maxThoughtTagDepth?: number
      trimStartNewChat?: boolean
 +    argonStableLoreBeforeHistory?: boolean
 +    /** Stage A: also prepend always-active system module lore with CBS after the ver7 tier. Needs argonStableLoreBeforeHistory. */
 +    argonStableLoreSettingTier?: boolean
++    argonStickyLoreAtResetTurn?: boolean
++    argonStickyLoreTurns?: number
  }
  
  export type PromptRole = 'user'|'bot'|'system'

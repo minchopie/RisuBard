@@ -2104,12 +2104,20 @@
       "bytes": 22103
     },
     {
+      "path": "server/node/request-logs.cjs",
+      "module": "model-compat",
+      "kind": "hosts",
+      "sha256": "85b40e70afe42beee65ceb11cb69947c086d521e0d9557d5118a124c8a016181",
+      "contentSha256": "85b40e70afe42beee65ceb11cb69947c086d521e0d9557d5118a124c8a016181",
+      "bytes": 20660
+    },
+    {
       "path": "server/node/request-logs.test.ts",
       "module": "model-compat",
       "kind": "hosts",
-      "sha256": "64d3c74c2ea5f3cb6beeae766d9018c17cf5a453cf996f87f93cc494d45ae273",
-      "contentSha256": "3ba3c96cdbb0819dacc46dd1a11aae9af042290ec84d979807f88a52e5ff0fae",
-      "bytes": 31458
+      "sha256": "ef1f4580dbe6916151f1a57fb00d25923255e5a4bcdb0d409ea9a4080e9b18c2",
+      "contentSha256": "54534c60d38ffa22be75e84a52b6eaaa47b80815fcb5e3222da53e1d1b707e4e",
+      "bytes": 32986
     },
     {
       "path": "src/ts/preset/adapter/buildRequest.ts",
@@ -3291,9 +3299,9 @@
       "path": "src/ts/process/prompt.ts",
       "module": "host-bridges",
       "kind": "hosts",
-      "sha256": "c6c5ac69391cdbeba5991df402417da297d1bda147f6efc2369080d228f340d8",
-      "contentSha256": "c6c5ac69391cdbeba5991df402417da297d1bda147f6efc2369080d228f340d8",
-      "bytes": 14841
+      "sha256": "f0e05aa5ab3c54f807de9a3c99cd91fb6ac10480ed401f51a61381f535c00125",
+      "contentSha256": "f0e05aa5ab3c54f807de9a3c99cd91fb6ac10480ed401f51a61381f535c00125",
+      "bytes": 14916
     },
     {
       "path": "src/ts/plugins/pluginData.ts",
@@ -3326,6 +3334,22 @@
       "sha256": "68e8a0c99290470443f82638a72e7bbb3a6cd30effad0d35cde11422d3738c5a",
       "contentSha256": "68e8a0c99290470443f82638a72e7bbb3a6cd30effad0d35cde11422d3738c5a",
       "bytes": 7054
+    },
+    {
+      "path": "src/ts/process/lorebookStickyReset.ts",
+      "module": "host-bridges",
+      "kind": "files",
+      "sha256": "390a9fe03ff8aabdc107c64d1bef37f4a786c61ba2224ef6db3fff44de8122a1",
+      "contentSha256": "390a9fe03ff8aabdc107c64d1bef37f4a786c61ba2224ef6db3fff44de8122a1",
+      "bytes": 10246
+    },
+    {
+      "path": "src/ts/process/lorebookStickyReset.test.ts",
+      "module": "host-bridges",
+      "kind": "files",
+      "sha256": "553d754a30d5c44d8e6a3e5fc2e4230d213804dea40837c3967e1c2653ea2345",
+      "contentSha256": "553d754a30d5c44d8e6a3e5fc2e4230d213804dea40837c3967e1c2653ea2345",
+      "bytes": 11482
     },
     {
       "path": "docs/feature-port/ANDROID-16K-WARNING-20261017.md",
@@ -4824,6 +4848,14 @@
       "bytes": 4761
     },
     {
+      "path": "patchnote/1.0.2-ver3.md",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "cf32adfb91fae87778d108be95f77bc120be01e508844232b78bc300f683fe01",
+      "contentSha256": "cf32adfb91fae87778d108be95f77bc120be01e508844232b78bc300f683fe01",
+      "bytes": 711
+    },
+    {
       "path": "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
       "module": "history-docs",
       "kind": "files",
@@ -4835,9 +4867,9 @@
       "path": "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
       "module": "history-docs",
       "kind": "files",
-      "sha256": "0b7e5e8da9d9ca183fe189d99d65df305c78d7a266129029a9c7c052a9271be5",
-      "contentSha256": "0b7e5e8da9d9ca183fe189d99d65df305c78d7a266129029a9c7c052a9271be5",
-      "bytes": 20215
+      "sha256": "d7e8c7507a0dd7d6b692d3756f187561a063f3620f0e3574711f11d1248ce5d6",
+      "contentSha256": "d7e8c7507a0dd7d6b692d3756f187561a063f3620f0e3574711f11d1248ce5d6",
+      "bytes": 25139
     },
     {
       "path": "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
@@ -4851,17 +4883,17 @@
       "path": "docs/fork-modules/compat/v0.9.103/distribution.patch",
       "module": "history-docs",
       "kind": "files",
-      "sha256": "898a27f7c3e72671445fa1ea9bbc2900427b34b585c18bb9c23b37cbb9be13ad",
-      "contentSha256": "898a27f7c3e72671445fa1ea9bbc2900427b34b585c18bb9c23b37cbb9be13ad",
+      "sha256": "3378866f235ab650c720e485be5d11fb726b8b052f725ee6703bb51a77ad425f",
+      "contentSha256": "3378866f235ab650c720e485be5d11fb726b8b052f725ee6703bb51a77ad425f",
       "bytes": 13503
     },
     {
       "path": "docs/fork-modules/compat/v0.9.103/host-bridges.patch",
       "module": "history-docs",
       "kind": "files",
-      "sha256": "9d5767de54050ec8b9f5ac85b13e7c41856617a56d80fa0b52ffc7f1815a69bc",
-      "contentSha256": "9d5767de54050ec8b9f5ac85b13e7c41856617a56d80fa0b52ffc7f1815a69bc",
-      "bytes": 85418
+      "sha256": "822826a205695cc42196d0b64af727b39dfad59cffd393e938506a9ee106d912",
+      "contentSha256": "822826a205695cc42196d0b64af727b39dfad59cffd393e938506a9ee106d912",
+      "bytes": 86750
     },
     {
       "path": "docs/fork-modules/compat/v0.9.102/bardwiki-cache-prefix.patch",
@@ -5475,6 +5507,7 @@
       "name": "모델 요청·번역·로그 호환",
       "hosts": [
         "server/node/logs.cjs",
+        "server/node/request-logs.cjs",
         "server/node/request-logs.test.ts",
         "src/ts/preset/adapter/buildRequest.ts",
         "src/ts/preset/adapter/openaiCompatible.test.ts",
@@ -5511,7 +5544,7 @@
       ],
       "patch": {
         "path": "docs/fork-modules/patches/model-compat.patch",
-        "sha256": "b083f884c3f80476e19dce9cd67deec3a805dc7ed3f28eddbe927e4655ab39f4"
+        "sha256": "5347fa579924adb0cacc64ae12865a47df69df6fe5d9112af73b957044d85845"
       }
     },
     {
@@ -5689,11 +5722,13 @@
         "src/ts/plugins/pluginData.ts",
         "src/ts/plugins/pluginData.svelte.test.ts",
         "src/ts/plugins/pluginReadPaths.svelte.test.ts",
-        "server/node/server-shutdown-guard.test.ts"
+        "server/node/server-shutdown-guard.test.ts",
+        "src/ts/process/lorebookStickyReset.ts",
+        "src/ts/process/lorebookStickyReset.test.ts"
       ],
       "patch": {
         "path": "docs/fork-modules/patches/host-bridges.patch",
-        "sha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571"
+        "sha256": "94131e009017a98956b7ed02151c49504b9f5d2911a7473376c4c394e3589c9f"
       }
     },
     {
@@ -5888,6 +5923,7 @@
         "docs/fork-modules/compat/v0.9.92/transfer-sync.patch",
         "docs/fork-modules/WEEKLY-20261202.md",
         "patchnote/1.0.2-ver1.md",
+        "patchnote/1.0.2-ver3.md",
         "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
         "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
         "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
@@ -5995,7 +6031,7 @@
     },
     {
       "path": "docs/fork-modules/features.json",
-      "sha256": "6af1f3d97cab695af00d0f9a02b3a2161b049a90ead1c6c95f8d0ba111f5bb74"
+      "sha256": "f6310ab016e640aa3ffaaaccb00553f9de18ad3ba39c653dd839a836837b4cce"
     },
     {
       "path": "scripts/fork-modules/cleanup-workdirs.mjs",
@@ -6046,8 +6082,8 @@
         {
           "module": "model-compat",
           "path": "docs/fork-modules/compat/v0.9.103/model-compat.patch",
-          "sourceSha256": "b083f884c3f80476e19dce9cd67deec3a805dc7ed3f28eddbe927e4655ab39f4",
-          "sha256": "01d11c9bba287df6652370babf283623b983f26993a4116a14a81a524e35170e"
+          "sourceSha256": "5347fa579924adb0cacc64ae12865a47df69df6fe5d9112af73b957044d85845",
+          "sha256": "f882d3b3e91c0f46f17a2fff4cf70f5012cc257fdeb49ac715bcd90b6b97abf6"
         },
         {
           "module": "storage-recovery",
@@ -6073,7 +6109,7 @@
           "module": "distribution",
           "path": "docs/fork-modules/compat/v1.0.2/distribution.patch",
           "sourceSha256": "341f2501294c4fcba78c81b06d69a3abe2e3745ff308159367bae4a6b96cccb0",
-          "sha256": "4d2b41b7787438d453f37006d07edc221e6986288928d9e514e8c082601a2d11"
+          "sha256": "242b9e8f47fe8252e475521544dfde481701e17b3d539821ec903ad9da7fdfac"
         },
         {
           "module": "lore-lua",
@@ -6084,7 +6120,7 @@
         {
           "module": "host-bridges",
           "path": "docs/fork-modules/compat/v1.0.2/host-bridges.patch",
-          "sourceSha256": "83db17f38f7db6407f9198c34ee8750e853df59f0a0e5e74355fa2b8a8b24571",
+          "sourceSha256": "94131e009017a98956b7ed02151c49504b9f5d2911a7473376c4c394e3589c9f",
           "targetHosts": [
             {
               "path": "src/ts/characterUpdate.ts",
@@ -6103,7 +6139,7 @@
               "sha256": "b33696b4dcffc8c1baad4493b261a0c650d199109592c3a57e8052cf9ef0284f"
             }
           ],
-          "sha256": "af3b6df38b526599781827d45cfe0b2bbeb2b8948fbf40c6fbd6305d0b527b89"
+          "sha256": "5838b16e961f6a496350901d65fc31e1a9fa9d3261962d27ee22423cdd52b675"
         },
         {
           "module": "file-export",
@@ -6121,7 +6157,7 @@
           "module": "transfer-sync",
           "path": "docs/fork-modules/compat/v1.0.2/transfer-sync.patch",
           "sourceSha256": "c123ae68d2a10d58681fd73a2f499ff6263ba1a5be1fee48123e311c6131e76e",
-          "sha256": "5cd99476dbf7e2d0d9b7f50adeee3c3dec4ae8ca23b16966f9e11fcde775346f"
+          "sha256": "ab7509f9edd0c5c5f3e63037b76f2c61a8ad897754259f7746c1e49df1c97459"
         }
       ],
       "payloadTargets": {

@@ -1,5 +1,5 @@
 diff --git a/.dockerignore b/.dockerignore
-index 4b15f7a..619929e 100644
+index 4b15f7a3..619929e8 100644
 --- a/.dockerignore
 +++ b/.dockerignore
 @@ -1,6 +1,9 @@
@@ -14,7 +14,7 @@ index 4b15f7a..619929e 100644
  .claude
  dist
 diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
-index 8932bbc..dd0e3a8 100644
+index 8932bbcd..dd0e3a83 100644
 --- a/.github/workflows/release.yml
 +++ b/.github/workflows/release.yml
 @@ -49,8 +49,8 @@ jobs:
@@ -29,7 +29,7 @@ index 8932bbc..dd0e3a8 100644
            fi
            PACKAGE_VERSION="$(node -p "require('./package.json').version")"
 diff --git a/.gitignore b/.gitignore
-index 8d8fd27..e61c720 100644
+index 8d8fd277..e61c720c 100644
 --- a/.gitignore
 +++ b/.gitignore
 @@ -52,6 +52,9 @@ dist.zip
@@ -63,7 +63,7 @@ index 8d8fd27..e61c720 100644
 +desktop-transfer/**/bin/
 +desktop-transfer/**/obj/
 diff --git a/NOTICE.md b/NOTICE.md
-index f62d88a..216d141 100644
+index f62d88a9..216d141c 100644
 --- a/NOTICE.md
 +++ b/NOTICE.md
 @@ -14,3 +14,23 @@ The workspace mode switch, character configuration navigation, and lorebook work
@@ -91,7 +91,7 @@ index f62d88a..216d141 100644
 +included in the packaged runtime. Model weights are selected by the user and
 +are not included in the APK; their own licenses apply.
 diff --git a/package.json b/package.json
-index fbdc2df..cf136c9 100644
+index fbdc2df1..23b85ba9 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,7 +1,7 @@
@@ -99,7 +99,7 @@ index fbdc2df..cf136c9 100644
    "name": "risubard",
    "private": true,
 -  "version": "1.0.2",
-+  "version": "1.0.2-ver1",
++  "version": "1.0.2-ver3",
    "license": "GPL-3.0-only",
    "packageManager": "pnpm@10.34.1",
    "engines": {
@@ -113,7 +113,7 @@ index fbdc2df..cf136c9 100644
      "check": "svelte-check --tsconfig ./tsconfig.json",
      "check:public-boundary": "node scripts/check-public-boundary.mjs",
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 0bdc947..9a1cd57 100644
+index 0bdc947b..9a1cd576 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -229,6 +229,12 @@ importers:
@@ -196,7 +196,7 @@ index 0bdc947..9a1cd57 100644
 +
    zimmerframe@1.1.4: {}
 diff --git a/scripts/portable-smoke.cjs b/scripts/portable-smoke.cjs
-index 130433e..660f1a7 100644
+index 130433e8..660f1a78 100644
 --- a/scripts/portable-smoke.cjs
 +++ b/scripts/portable-smoke.cjs
 @@ -2,8 +2,8 @@
@@ -224,7 +224,7 @@ index 130433e..660f1a7 100644
          const exited = once(child, 'close');
          child.kill();
 diff --git a/scripts/release.mjs b/scripts/release.mjs
-index 785b57d..31c0160 100644
+index 785b57db..31c01600 100644
 --- a/scripts/release.mjs
 +++ b/scripts/release.mjs
 @@ -8,7 +8,7 @@
@@ -246,7 +246,7 @@ index 785b57d..31c0160 100644
  let notes = ''
  try { notes = readFileSync(notesPath, 'utf8') } catch { fail(`Missing release notes: ${notesPath}`) }
 diff --git a/scripts/updater.cjs b/scripts/updater.cjs
-index a9e9751..9d0eca7 100644
+index a9e97514..9d0eca72 100644
 --- a/scripts/updater.cjs
 +++ b/scripts/updater.cjs
 @@ -16,7 +16,7 @@ const { rollbackInterruptedUpdate } = require('./updater-recovery.cjs');
@@ -259,7 +259,7 @@ index a9e9751..9d0eca7 100644
  
  const isWin = process.platform === 'win32';
 diff --git a/server/node/portable-update.cjs b/server/node/portable-update.cjs
-index 3802d9c..fe614ed 100644
+index 3802d9cb..fe614ede 100644
 --- a/server/node/portable-update.cjs
 +++ b/server/node/portable-update.cjs
 @@ -169,6 +169,7 @@ async function startAndVerifyWindows(root, env = process.env, timeoutMs = 60000,
@@ -280,7 +280,7 @@ index 3802d9c..fe614ed 100644
          });
          let settled = false, output = '';
 diff --git a/server/node/release-update.test.ts b/server/node/release-update.test.ts
-index 2a00acd..24be8aa 100644
+index 2a00acda..24be8aa2 100644
 --- a/server/node/release-update.test.ts
 +++ b/server/node/release-update.test.ts
 @@ -18,7 +18,7 @@ describe('GitHub release update information', () => {
@@ -302,7 +302,7 @@ index 2a00acd..24be8aa 100644
              publishedAt: '2026-08-19T00:00:00Z',
              manualOnly: false,
 diff --git a/server/node/risubard-update-release.test.ts b/server/node/risubard-update-release.test.ts
-index 8b52d3f..48991e7 100644
+index 8b52d3f4..48991e7a 100644
 --- a/server/node/risubard-update-release.test.ts
 +++ b/server/node/risubard-update-release.test.ts
 @@ -39,17 +39,17 @@ const languageSources = ['en.ts', 'ko.ts', 'zh-Hant.ts'].map(name =>
@@ -328,7 +328,7 @@ index 8b52d3f..48991e7 100644
  
      test('does not expose inherited upstream public statistics', () => {
 diff --git a/update.sh b/update.sh
-index ff1a3ac..ad57b6a 100644
+index ff1a3ac7..ad57b6af 100644
 --- a/update.sh
 +++ b/update.sh
 @@ -1,7 +1,7 @@

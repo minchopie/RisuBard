@@ -76,63 +76,6 @@ diff --git a/src/lib/SideBars/SideChatList.svelte b/src/lib/SideBars/SideChatLis
                  </button>
                  <span data-chat-drag-handle aria-hidden="true" title="끌어서 순서 바꾸기"
                      class="chat-drag-handle hidden shrink-0 cursor-grab items-center self-stretch px-1.5 text-textcolor2 opacity-70 pointer-coarse:flex">
-diff --git a/src/ts/process/index.svelte.ts b/src/ts/process/index.svelte.ts
-index 2274f4b..8cd7770 100644
---- a/src/ts/process/index.svelte.ts
-+++ b/src/ts/process/index.svelte.ts
-@@ -2354,9 +2354,8 @@ export async function sendChat(chatProcessIndex = -1,arg:{
-                         performance.now() - inquiryStartedAt
-                 }
-             }
--            // Cache-friendly mode keeps the slow-changing baseline in the
--            // description slot and moves per-turn sources next to the latest
--            // user message, after the stable prompt prefix.
-+            // Cache-friendly mode keeps original character/lore text; its
-+            // baseline is a lossy summary of the same text, not extra memory.
-             const currentPrompt = narrativeContext.sourceChanged
-                 ? null
-                 : createNarrativeSourcesPrompt(
-@@ -2365,10 +2364,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
-                     undefined,
-                     requiredWikiSources.length ? '' : responseWikiPromptGuide
-                 )
--            const baselinePrompt = cacheFriendlyContext
--                && !narrativeContext.sourceChanged
--                ? createNarrativeSourcesPrompt([], narrativeContext.baseline ?? '')
--                : null
-+            const baselinePrompt = null
-             if (currentPrompt || baselinePrompt) {
-                 narrativeContextObservation.mode = 'current'
-                 narrativeContextObservation.reason =
-@@ -2420,9 +2416,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
-                     cacheFriendlyNarrativeMessage = currentContextMessage
-                 }
-                 const staticContextMessage: OpenAIChat | null = cacheFriendlyContext
--                    ? baselinePrompt
--                        ? { role: 'system', content: baselinePrompt, requestStatusSources: baselineStatusSources }
--                        : null
-+                    ? null
-                     : currentContextMessage
-                 if (staticContextMessage) {
-                 const mergedContext = mergeNarrativeContextWithStaticPrompt({
-@@ -3425,7 +3419,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
-         }, 'instruction'))
-     }
- 
--    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated)
-+    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated, undefined, target)
-     for(const message of formated) syncRequestStatusSource(message)
- 
-     // Inject after preset/script assembly, before the model's token check. This
-@@ -3446,7 +3440,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
-     narrativeContextObservation.inquiryDurationMs += requiredWikiDurationMs
- 
-     if(requestSettings.promptInfoInsideChat && requestSettings.promptTextInfoInsideChat){
--        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore)
-+        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore, undefined, target)
-         if (cacheFriendlyWikiMessages.length) {
-             promptBodyformatedForChatStore = insertBeforeLatestUserMessage(promptBodyformatedForChatStore, cacheFriendlyWikiMessages)
-         }
 diff --git a/src/ts/importSession.ts b/src/ts/importSession.ts
 index 713480a..f0c548e 100644
 --- a/src/ts/importSession.ts
@@ -216,10 +159,20 @@ index 42f4fdf..6b38258 100644
          <!-- Automatic NAS sync (armed apply / startup recovery): an in-flow, non-modal status row that reserves its own space — nothing is
               covered, not the composer, not the keyboard area. `inert` on <main> still protects the write admission for exactly as long as
 diff --git a/src/ts/process/index.svelte.ts b/src/ts/process/index.svelte.ts
-index 72806842..a8d2740f 100644
+index 1f487e7..8a478b0 100644
 --- a/src/ts/process/index.svelte.ts
 +++ b/src/ts/process/index.svelte.ts
-@@ -50,6 +50,7 @@ import {
+@@ -14,7 +14,8 @@ import { language } from "../../lang";
+ import { alertConfirmMulti, alertError, notifyError } from "../alert";
+ import { parseChatML } from "../parser/chatML";
+ import { loadLoreBookV3Prompt } from "./lorebook.svelte";
+-import { isStableAlwaysActiveLore, resolveStableLoreIndex } from "./lorebookStablePrefix";
++import { isStableAlwaysActiveLore, isArgonStableLore, isArgonStableHeader, canPrependArgonLore, resolveStableLoreIndex, isArgonSettingTierLore, isArgonSettingTierEnabled, chooseArgonStableLore } from "./lorebookStablePrefix";
++import { committedStickyRecord, planStickyReset, stickyBranchMatches, stickyEnabled, stickyHash, stickyTurns, type StickyItem, type StickyPlan, type StickyRecord } from './lorebookStickyReset';
+ import { findCharacterbyId, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand, sleep } from "../util";
+ import { requestChatData } from "./request/request";
+ import { getPartialPresetStreamText } from './request/presetStreamPump';
+@@ -56,6 +57,7 @@ import { summarizeWikiAnalysisGap, wikiBacklogMessages } from '../risubard/wikiB
  import { projectActiveNarrativeSources } from "../risubard/sourceProjection";
  import {
      createNarrativeSourcesPrompt,
@@ -227,37 +180,42 @@ index 72806842..a8d2740f 100644
      isNarrativeContextOptedIn,
      loadNarrativeInquiry,
      mergeNarrativeContextWithStaticPrompt,
-@@ -2045,11 +2046,12 @@ export async function sendChat(chatProcessIndex = -1,arg:{
-     //await tokenize currernt
-     let currentTokens = maxResponseTokens
-     const requiredWikiMessage = createRequiredWikiMessage(requiredWikiSources, responseWikiPromptGuide)
--    if (requiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(requiredWikiMessage)
--    if (cacheFriendlyNarrativeMessage) currentTokens += await tokenizer.tokenizeChat(cacheFriendlyNarrativeMessage)
-     const cacheFriendlyWikiMessages = cacheFriendlyContext
--        ? [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)
-+        ? deduplicateNarrativeEvidenceRules([requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null))
-         : []
-+    for (const message of cacheFriendlyContext ? cacheFriendlyWikiMessages : [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)) {
-+        currentTokens += await tokenizer.tokenizeChat(message)
-+    }
-     let supaMemoryCardUsed = false
-     
-     //for unexpected error
-
-diff --git a/src/ts/process/index.svelte.ts b/src/ts/process/index.svelte.ts
-index 7ade46e..43f0df1 100644
---- a/src/ts/process/index.svelte.ts
-+++ b/src/ts/process/index.svelte.ts
-@@ -14,7 +14,7 @@
- import { alertConfirmMulti, alertError, notifyError } from "../alert";
- import { parseChatML } from "../parser/chatML";
- import { loadLoreBookV3Prompt } from "./lorebook.svelte";
--import { isStableAlwaysActiveLore, resolveStableLoreIndex } from "./lorebookStablePrefix";
-+import { isStableAlwaysActiveLore, isArgonStableLore, isArgonStableHeader, canPrependArgonLore, resolveStableLoreIndex, isArgonSettingTierLore, isArgonSettingTierEnabled, chooseArgonStableLore } from "./lorebookStablePrefix";
- import { findCharacterbyId, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand, sleep } from "../util";
- import { requestChatData } from "./request/request";
- import { getPartialPresetStreamText } from './request/presetStreamPump';
-@@ -2648,19 +2648,47 @@
+@@ -2523,9 +2525,8 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+                         performance.now() - inquiryStartedAt
+                 }
+             }
+-            // Cache-friendly mode keeps the slow-changing baseline in the
+-            // description slot and moves per-turn sources next to the latest
+-            // user message, after the stable prompt prefix.
++            // Cache-friendly mode keeps original character/lore text; its
++            // baseline is a lossy summary of the same text, not extra memory.
+             const currentPrompt = narrativeContext.sourceChanged
+                 ? null
+                 : createNarrativeSourcesPrompt(
+@@ -2534,10 +2535,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+                     undefined,
+                     requiredWikiSources.length ? '' : responseWikiPromptGuide
+                 )
+-            const baselinePrompt = cacheFriendlyContext
+-                && !narrativeContext.sourceChanged
+-                ? createNarrativeSourcesPrompt([], narrativeContext.baseline ?? '')
+-                : null
++            const baselinePrompt = null
+             if (currentPrompt || baselinePrompt) {
+                 narrativeContextObservation.mode = 'current'
+                 narrativeContextObservation.reason =
+@@ -2589,9 +2587,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+                     cacheFriendlyNarrativeMessage = currentContextMessage
+                 }
+                 const staticContextMessage: OpenAIChat | null = cacheFriendlyContext
+-                    ? baselinePrompt
+-                        ? { role: 'system', content: baselinePrompt, requestStatusSources: baselineStatusSources }
+-                        : null
++                    ? null
+                     : currentContextMessage
+                 if (staticContextMessage) {
+                 const mergedContext = mergeNarrativeContextWithStaticPrompt({
+@@ -2653,19 +2649,49 @@ export async function sendChat(chatProcessIndex = -1,arg:{
  
      // Experimental: always-active lore goes in front of the chat history so it
      // stays inside the cacheable prefix (see lorebookStablePrefix.ts).
@@ -278,6 +236,8 @@ index 7ade46e..43f0df1 100644
 +    // Stage A: a second opt-in tier; the request preset and its stored mirror must both enable it.
 +    const argonStableLoreSettingTier = argonStableLoreBeforeHistory
 +        && isArgonSettingTierEnabled(requestSettings.promptSettings, capturedLorePreset?.promptSettings, stableLoreIndex)
++    const argonStickyLoreAtResetTurn = stickyEnabled(
++        requestSettings.promptSettings, capturedLorePreset?.promptSettings, stableLoreIndex)
      const stableLorePrompts: OpenAIChat[] = []
 +    const settingTierLorePrompts: OpenAIChat[] = []
 +    const originalLorePrompts: OpenAIChat[] = []
@@ -313,7 +273,23 @@ index 7ade46e..43f0df1 100644
      }
  
      const descActives = lorepmt.actives.filter(v => {
-@@ -3370,7 +3398,8 @@
+@@ -2744,11 +2770,12 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+     //await tokenize currernt
+     let currentTokens = maxResponseTokens
+     const requiredWikiMessage = createRequiredWikiMessage(requiredWikiSources, responseWikiPromptGuide)
+-    if (requiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(requiredWikiMessage)
+-    if (cacheFriendlyNarrativeMessage) currentTokens += await tokenizer.tokenizeChat(cacheFriendlyNarrativeMessage)
+     const cacheFriendlyWikiMessages = cacheFriendlyContext
+-        ? [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)
++        ? deduplicateNarrativeEvidenceRules([requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null))
+         : []
++    for (const message of cacheFriendlyContext ? cacheFriendlyWikiMessages : [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)) {
++        currentTokens += await tokenizer.tokenizeChat(message)
++    }
+     let supaMemoryCardUsed = false
+     
+     //for unexpected error
+@@ -3374,7 +3401,8 @@ export async function sendChat(chatProcessIndex = -1,arg:{
  
          let templateCardIndex = -1
          for(const card of template){
@@ -323,7 +299,7 @@ index 7ade46e..43f0df1 100644
                  pushPrompts(stableLorePrompts, { kind: 'lorebook' })
              }
              switch(card.type){
-@@ -3473,6 +3502,20 @@
+@@ -3477,6 +3505,20 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                          pushPromptInfoBody(prompt.role, prompt.content, promptBodyformatedForChatStore)
                      }
  
@@ -344,3 +320,98 @@ index 7ade46e..43f0df1 100644
                      pushPrompts([prompt], {
                          kind: card.type === 'jailbreak'
                              ? 'jailbreak'
+@@ -3618,7 +3660,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+         }, 'instruction'))
+     }
+ 
+-    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated)
++    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated, undefined, target)
+     for(const message of formated) syncRequestStatusSource(message)
+ 
+     // Inject after preset/script assembly, before the model's token check. This
+@@ -3639,7 +3681,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+     narrativeContextObservation.inquiryDurationMs += requiredWikiDurationMs
+ 
+     if(requestSettings.promptInfoInsideChat && requestSettings.promptTextInfoInsideChat){
+-        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore)
++        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore, undefined, target)
+         if (cacheFriendlyWikiMessages.length) {
+             promptBodyformatedForChatStore = insertBeforeLatestUserMessage(promptBodyformatedForChatStore, cacheFriendlyWikiMessages)
+         }
+@@ -3690,6 +3732,59 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+             return v.content !== ''  || (v.multimodals && v.multimodals.length > 0)
+         })
+     }
++    let stickyPlan: StickyPlan<OpenAIChat> | null = null
++    if (argonStickyLoreAtResetTurn && capturedLorePreset?.id) {
++        const saved = (generationScope.chat as Chat & { risuBardStickyLore?: StickyRecord }).risuBardStickyLore
++        const active: StickyItem[] = []
++        for (let i = 0; i < normalActives.length; i++) {
++            const lore = normalActives[i]
++            const entry = lore.sourceIdentity.entry
++            const rendered = originalLorePrompts[i]?.content
++            if (lore.role !== 'system' || lore.requestStatusKind !== 'lorebook'
++                || entry.mode !== 'normal' || entry.alwaysActive || !entry.id
++                || !rendered || rendered !== rendered.trim()) continue
++            if (!formated.some(message => message.requestStatusSources?.some(source =>
++                source.kind === 'lorebook' && source.name === lore.source && source.content === rendered))) continue
++            active.push({ key: `${lore.sourceIdentity.scopeId}:${entry.id}`, hash: await stickyHash(rendered),
++                content: rendered, name: lore.source, kind: 'lorebook' })
++        }
++        const sources = [...active]
++        const known = new Set(active.map(item => item.key + '\0' + item.hash))
++        if (saved?.promoted?.length) {
++            const all = [
++                ...(currentChar.globalLore ?? []).map(entry => ({ scopeId: `character:${currentChar.chaId}`, entry })),
++                ...(generationScope.chat.localLore ?? []).map(entry => ({ scopeId: `chat:${generationScope.chat.id ?? currentChar.chatPage}`, entry })),
++                ...getModuleLorebooksWithSources({ character: currentChar, chat: generationScope.chat }),
++            ]
++            for (const { scopeId, entry } of all) {
++                const key = `${scopeId}:${entry.id}`
++                if (!entry.id || !saved.promoted.some(item => item.key === key)
++                    || entry.enabled === false || entry.mode !== 'normal' || entry.alwaysActive
++                    || !entry.content?.trim() || entry.content.includes('{{')) continue
++                const content = entry.content.trim()
++                const hash = await stickyHash(content)
++                if (known.has(key + '\0' + hash)) continue
++                sources.push({ key, hash, content,
++                    name: entry.comment, kind: 'lorebook' })
++                known.add(key + '\0' + hash)
++            }
++        }
++        const planned = await planStickyReset({
++            enabled: true, presetHash: await stickyHash(capturedLorePreset.id),
++            messages: formated, active, sources, previous: saved,
++            branchMatches: await stickyBranchMatches(saved, generationScope.chat.message),
++            turns: stickyTurns(requestSettings.promptSettings?.argonStickyLoreTurns),
++        })
++        if (!planned.aborted) {
++            const plannedTokens = planned.messages === formated ? inputTokens
++                : (await Promise.all(planned.messages.map(message => tokenizer.tokenizeChat(message)))).reduce((sum, count) => sum + count, 0)
++            if (plannedTokens <= inputTokenLimit) {
++                formated = planned.messages
++                inputTokens = plannedTokens
++                stickyPlan = planned
++            }
++        }
++    }
+     //estimate tokens
+     let outputTokens = maxResponseTokens
+     if(inputTokens + outputTokens > maxContextTokens){
+@@ -4125,6 +4220,16 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+     }
+ 
+     let needsAutoContinue = false
++    if (stickyPlan && !arg.previewPrompt) {
++        const stickyHeadIndex = generationScope.chat.message.length - 1
++        const stickyHead = generationScope.chat.message[stickyHeadIndex]
++        const confirmed = !abortSignal.aborted && !!result.trim() && stickyHead?.role === 'char'
++            && (!('finishReason' in req) || !['content_filter', 'refusal'].includes(req.finishReason ?? ''))
++        const record = await committedStickyRecord(stickyPlan, confirmed, stickyHeadIndex, stickyHead?.data ?? '')
++        if (record) {
++            (generationScope.chat as Chat & { risuBardStickyLore?: StickyRecord }).risuBardStickyLore = record
++        }
++    }
+     const resultTokens = await tokenize(result) + (arg.usedContinueTokens || 0)
+     if (generationInfo) generationInfo.outputTokens = resultTokens
+     if(requestSettings.autoContinueMinTokens > 0 && resultTokens < requestSettings.autoContinueMinTokens){

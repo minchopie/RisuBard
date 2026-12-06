@@ -78,6 +78,28 @@ describe('truncation', () => {
 })
 
 describe('insert and query', () => {
+    it('stores only embedding vector counts and dimensions while retaining log field shapes', () => {
+        const vector = Array(1536).fill(0.123456789)
+        const body = JSON.stringify({ data: [{ embedding: vector }, { data: [{ embedding: [0.123456789, 0.5] }] }] })
+        logs.addRequestLogBatch([
+            entry({ category: 'embedding', responseBody: body }),
+            entry({ category: 'llm', responseBody: '{"ok":true}' }),
+        ])
+        const rows = logs.queryRequestLogs({ withBodies: true })
+        const embedding = rows.find((row: { category: string }) => row.category === 'embedding')
+        const llm = rows.find((row: { category: string }) => row.category === 'llm')
+        expect(JSON.parse(embedding.responseBody)).toEqual({ vectors: 2, dimensions: [2, 1536] })
+        expect(embedding.responseBody.length).toBeLessThan(body.length / 100)
+        expect(llm.responseBody).toBe('{"ok":true}')
+        expect(Object.keys(embedding).sort()).toEqual(Object.keys(llm).sort())
+        expect(typeof embedding.responseBody).toBe('string')
+        expect(logs.queryUsage({}).total.requests).toBe(1)
+        const disk = fs.readFileSync(path.join(tmpDir, 'request-logs', 'requests.jsonl'), 'utf8')
+        expect(disk).not.toContain('0.123456789')
+        logs.addRequestLogBatch([entry({ category: 'embedding', responseBody: 'unparseable 0.123456789' })])
+        expect(logs.queryRequestLogs({ withBodies: true })[0].responseBody).toBe('[embedding response omitted]')
+    })
+
     it('masks opaque and encoded query credentials before persistence and detail display', () => {
         const url = 'https://example.invalid/generate?model=keep&%6bey=url-secret&access_token=opaque-token&view=full'
         logs.addRequestLogBatch([entry({ url, requestHeaders: '{"Authorization":"Bearer header-secret","x-api-key":"header-key"}', errorMessage: `Failed ${url}` })])

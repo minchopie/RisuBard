@@ -64,6 +64,21 @@ function normalizeInjectionManifest(value) {
     return { totalTokens: toNonNegInt(raw.totalTokens), items, ...(raw.estimated ? { estimated: true } : {}) };
 }
 
+function summarizeEmbeddingResponse(body) {
+    let vectors = 0;
+    const dimensions = new Set();
+    try {
+        const visit = value => {
+            if (Array.isArray(value)) {
+                if (value.length && value.every(Number.isFinite)) { vectors++; dimensions.add(value.length); }
+                else value.forEach(visit);
+            } else if (value && typeof value === 'object') Object.values(value).forEach(visit);
+        };
+        visit(JSON.parse(body));
+        return JSON.stringify({ vectors, dimensions: [...dimensions].sort((a, b) => a - b) });
+    } catch { return '[embedding response omitted]'; }
+}
+
 function dayKey(timestamp) {
     const d = new Date(timestamp);
     const pad = n => String(n).padStart(2, '0');
@@ -74,7 +89,7 @@ function normalizeEntry(entry) {
     const timestamp = typeof entry.timestamp === 'number' ? entry.timestamp : Date.now();
     const headers = entry.requestHeaders != null ? truncateTail(maskSensitive(String(entry.requestHeaders)), MAX_HEADER_BYTES) : { text: null, truncated: false };
     const body = entry.requestBody != null ? truncateBody(maskSensitive(String(entry.requestBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
-    const response = entry.responseBody != null ? truncateTail(maskSensitive(String(entry.responseBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
+    const response = entry.responseBody != null ? truncateTail(entry.category === 'embedding' ? summarizeEmbeddingResponse(String(entry.responseBody)) : maskSensitive(String(entry.responseBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
     const injectionManifest = normalizeInjectionManifest(entry.injectionManifest);
     const sizeBytes = Buffer.byteLength(headers.text ?? '', 'utf8') + Buffer.byteLength(body.text ?? '', 'utf8') + Buffer.byteLength(response.text ?? '', 'utf8') + Buffer.byteLength(injectionManifest ? JSON.stringify(injectionManifest) : '', 'utf8');
     return {

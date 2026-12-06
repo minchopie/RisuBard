@@ -196,14 +196,71 @@ index 3ef5c95..ce7f5c2 100644
      test('repairs a valid log state checksum mismatch when the store opens', () => {
          const root = tempRoot()
          const statePath = join(root, 'logs', 'state.json')
+diff --git a/server/node/request-logs.cjs b/server/node/request-logs.cjs
+index c2b3a81..c8c664b 100644
+--- a/server/node/request-logs.cjs
++++ b/server/node/request-logs.cjs
+@@ -64,6 +64,21 @@ function normalizeInjectionManifest(value) {
+     return { totalTokens: toNonNegInt(raw.totalTokens), items, ...(raw.estimated ? { estimated: true } : {}) };
+ }
+ 
++function summarizeEmbeddingResponse(body) {
++    let vectors = 0;
++    const dimensions = new Set();
++    try {
++        const visit = value => {
++            if (Array.isArray(value)) {
++                if (value.length && value.every(Number.isFinite)) { vectors++; dimensions.add(value.length); }
++                else value.forEach(visit);
++            } else if (value && typeof value === 'object') Object.values(value).forEach(visit);
++        };
++        visit(JSON.parse(body));
++        return JSON.stringify({ vectors, dimensions: [...dimensions].sort((a, b) => a - b) });
++    } catch { return '[embedding response omitted]'; }
++}
++
+ function dayKey(timestamp) {
+     const d = new Date(timestamp);
+     const pad = n => String(n).padStart(2, '0');
+@@ -74,7 +89,7 @@ function normalizeEntry(entry) {
+     const timestamp = typeof entry.timestamp === 'number' ? entry.timestamp : Date.now();
+     const headers = entry.requestHeaders != null ? truncateTail(maskSensitive(String(entry.requestHeaders)), MAX_HEADER_BYTES) : { text: null, truncated: false };
+     const body = entry.requestBody != null ? truncateBody(maskSensitive(String(entry.requestBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
+-    const response = entry.responseBody != null ? truncateTail(maskSensitive(String(entry.responseBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
++    const response = entry.responseBody != null ? truncateTail(entry.category === 'embedding' ? summarizeEmbeddingResponse(String(entry.responseBody)) : maskSensitive(String(entry.responseBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
+     const injectionManifest = normalizeInjectionManifest(entry.injectionManifest);
+     const sizeBytes = Buffer.byteLength(headers.text ?? '', 'utf8') + Buffer.byteLength(body.text ?? '', 'utf8') + Buffer.byteLength(response.text ?? '', 'utf8') + Buffer.byteLength(injectionManifest ? JSON.stringify(injectionManifest) : '', 'utf8');
+     return {
 diff --git a/server/node/request-logs.test.ts b/server/node/request-logs.test.ts
-index 5b0b3a2..b970224 100644
+index 5b0b3a2..ec5cd93 100644
 --- a/server/node/request-logs.test.ts
 +++ b/server/node/request-logs.test.ts
-@@ -78,6 +78,18 @@ describe('truncation', () => {
+@@ -78,6 +78,40 @@ describe('truncation', () => {
  })
  
  describe('insert and query', () => {
++    it('stores only embedding vector counts and dimensions while retaining log field shapes', () => {
++        const vector = Array(1536).fill(0.123456789)
++        const body = JSON.stringify({ data: [{ embedding: vector }, { data: [{ embedding: [0.123456789, 0.5] }] }] })
++        logs.addRequestLogBatch([
++            entry({ category: 'embedding', responseBody: body }),
++            entry({ category: 'llm', responseBody: '{"ok":true}' }),
++        ])
++        const rows = logs.queryRequestLogs({ withBodies: true })
++        const embedding = rows.find((row: { category: string }) => row.category === 'embedding')
++        const llm = rows.find((row: { category: string }) => row.category === 'llm')
++        expect(JSON.parse(embedding.responseBody)).toEqual({ vectors: 2, dimensions: [2, 1536] })
++        expect(embedding.responseBody.length).toBeLessThan(body.length / 100)
++        expect(llm.responseBody).toBe('{"ok":true}')
++        expect(Object.keys(embedding).sort()).toEqual(Object.keys(llm).sort())
++        expect(typeof embedding.responseBody).toBe('string')
++        expect(logs.queryUsage({}).total.requests).toBe(1)
++        const disk = fs.readFileSync(path.join(tmpDir, 'request-logs', 'requests.jsonl'), 'utf8')
++        expect(disk).not.toContain('0.123456789')
++        logs.addRequestLogBatch([entry({ category: 'embedding', responseBody: 'unparseable 0.123456789' })])
++        expect(logs.queryRequestLogs({ withBodies: true })[0].responseBody).toBe('[embedding response omitted]')
++    })
++
 +    it('masks opaque and encoded query credentials before persistence and detail display', () => {
 +        const url = 'https://example.invalid/generate?model=keep&%6bey=url-secret&access_token=opaque-token&view=full'
 +        logs.addRequestLogBatch([entry({ url, requestHeaders: '{"Authorization":"Bearer header-secret","x-api-key":"header-key"}', errorMessage: `Failed ${url}` })])
@@ -219,7 +276,7 @@ index 5b0b3a2..b970224 100644
      it('writes a request row and a matching usage row', () => {
          expect(logs.addRequestLogBatch([entry()])).toBe(1)
  
-@@ -558,8 +570,20 @@ describe('routes', () => {
+@@ -558,8 +592,20 @@ describe('routes', () => {
          return false
      }
  
@@ -241,7 +298,7 @@ index 5b0b3a2..b970224 100644
      }
  
      beforeEach(async () => {
-@@ -582,7 +606,7 @@ describe('routes', () => {
+@@ -582,7 +628,7 @@ describe('routes', () => {
      })
  
      async function post(body: unknown) {
@@ -250,7 +307,7 @@ index 5b0b3a2..b970224 100644
              method: 'POST',
              headers: { 'content-type': 'application/json', 'risu-auth': AUTH_TOKEN },
              body: JSON.stringify(body),
-@@ -590,7 +614,7 @@ describe('routes', () => {
+@@ -590,7 +636,7 @@ describe('routes', () => {
      }
  
      it('rejects unauthenticated reads', async () => {
@@ -259,7 +316,7 @@ index 5b0b3a2..b970224 100644
          expect(res.status).toBe(400)
      })
  
-@@ -673,11 +697,11 @@ describe('routes', () => {
+@@ -673,11 +719,11 @@ describe('routes', () => {
  
      it('clears logs but keeps usage unless asked', async () => {
          await post(entry())
