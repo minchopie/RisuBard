@@ -979,9 +979,9 @@
       "path": "server/node/nas-sync-http.test.ts",
       "module": "transfer-sync",
       "kind": "files",
-      "sha256": "6638fed4b0a4f2bc57e99ce6f8333a84a12a323da6f7efde5420557c916a10d8",
-      "contentSha256": "6638fed4b0a4f2bc57e99ce6f8333a84a12a323da6f7efde5420557c916a10d8",
-      "bytes": 24009
+      "sha256": "42c9309930c143c52d28b5ad4473a73c2db63c17d844aeb85838309c7b7b5bc2",
+      "contentSha256": "42c9309930c143c52d28b5ad4473a73c2db63c17d844aeb85838309c7b7b5bc2",
+      "bytes": 24610
     },
     {
       "path": "server/node/nas-sync-manifest.cjs",
@@ -1011,9 +1011,9 @@
       "path": "server/node/nas-sync-projection.test.ts",
       "module": "transfer-sync",
       "kind": "files",
-      "sha256": "d81d673c53bd869e9e6ebc484ded6ad4f12764f48d32201f12de8ab8db4cbabd",
-      "contentSha256": "d81d673c53bd869e9e6ebc484ded6ad4f12764f48d32201f12de8ab8db4cbabd",
-      "bytes": 49641
+      "sha256": "09e52e5473154235e75dd80ca250537c0c4b9fa9117571b436edd9c7b342d7b7",
+      "contentSha256": "09e52e5473154235e75dd80ca250537c0c4b9fa9117571b436edd9c7b342d7b7",
+      "bytes": 52837
     },
     {
       "path": "server/node/nas-sync-reconcile.test.ts",
@@ -1051,9 +1051,9 @@
       "path": "server/node/nas-sync-service.test.ts",
       "module": "transfer-sync",
       "kind": "files",
-      "sha256": "42479ca4cfe0bc70988f7fc5ec83840deedf6400791020ec7b7be48f174a32fe",
-      "contentSha256": "42479ca4cfe0bc70988f7fc5ec83840deedf6400791020ec7b7be48f174a32fe",
-      "bytes": 276224
+      "sha256": "140141587337b791427ffdd367675dfa729d63251fca7c99d29c85bb55dc79b9",
+      "contentSha256": "140141587337b791427ffdd367675dfa729d63251fca7c99d29c85bb55dc79b9",
+      "bytes": 286886
     },
     {
       "path": "server/node/nas-sync-share.cjs",
@@ -1067,9 +1067,9 @@
       "path": "server/node/nas-sync-share.test.ts",
       "module": "transfer-sync",
       "kind": "files",
-      "sha256": "ce1de3652b74e65fa7af964e985eab795f3193003a55a3da9ebbd660e14fa220",
-      "contentSha256": "ce1de3652b74e65fa7af964e985eab795f3193003a55a3da9ebbd660e14fa220",
-      "bytes": 62943
+      "sha256": "b426b1ae183f0f3f5ab1fbc79d798a995b2ab27afd980c211799d24170d4c88c",
+      "contentSha256": "b426b1ae183f0f3f5ab1fbc79d798a995b2ab27afd980c211799d24170d4c88c",
+      "bytes": 64766
     },
     {
       "path": "server/node/nas-sync-store.cjs",
@@ -1251,9 +1251,9 @@
       "path": "server/node/transfer-sync/nas-sync-projection.cjs",
       "module": "transfer-sync",
       "kind": "files",
-      "sha256": "528fa61a9ca149028df8568d03948682f8b9ef684d5e0f6974d6581656c03d69",
-      "contentSha256": "528fa61a9ca149028df8568d03948682f8b9ef684d5e0f6974d6581656c03d69",
-      "bytes": 48860
+      "sha256": "b0c881a465a36cba129d2bf63b40491801a5b26501835ae11ddb271fad3bc533",
+      "contentSha256": "b0c881a465a36cba129d2bf63b40491801a5b26501835ae11ddb271fad3bc533",
+      "bytes": 50294
     },
     {
       "path": "server/node/transfer-sync/nas-sync-reconcile.cjs",
@@ -1275,9 +1275,9 @@
       "path": "server/node/transfer-sync/nas-sync-service.cjs",
       "module": "transfer-sync",
       "kind": "files",
-      "sha256": "742713baeace09a2ae062a3b42dfacc4ad4fcfdd4243988bbb5aadcf04590fcb",
-      "contentSha256": "742713baeace09a2ae062a3b42dfacc4ad4fcfdd4243988bbb5aadcf04590fcb",
-      "bytes": 172436
+      "sha256": "b4a0280e197e945cd82c53d1578d85c48becbf905507bbed2cbf260bf1a914e3",
+      "contentSha256": "b4a0280e197e945cd82c53d1578d85c48becbf905507bbed2cbf260bf1a914e3",
+      "bytes": 173447
     },
     {
       "path": "server/node/transfer-sync/nas-sync-share.cjs",
@@ -4856,6 +4856,14 @@
       "bytes": 711
     },
     {
+      "path": "patchnote/1.0.2-ver4.md",
+      "module": "history-docs",
+      "kind": "files",
+      "sha256": "5bddcd5e21a59f5da318b99c13bfc2cdb62db4061a41cb0e41f9d876378e5ce3",
+      "contentSha256": "5bddcd5e21a59f5da318b99c13bfc2cdb62db4061a41cb0e41f9d876378e5ce3",
+      "bytes": 1766
+    },
+    {
       "path": "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
       "module": "history-docs",
       "kind": "files",
@@ -5924,6 +5932,7 @@
         "docs/fork-modules/WEEKLY-20261202.md",
         "patchnote/1.0.2-ver1.md",
         "patchnote/1.0.2-ver3.md",
+        "patchnote/1.0.2-ver4.md",
         "docs/fork-modules/compat/v0.9.103/transfer-integration.patch",
         "docs/fork-modules/compat/v0.9.103/transfer-sync.patch",
         "docs/fork-modules/compat/v0.9.103/mobile-ui.patch",
@@ -6031,7 +6040,7 @@
     },
     {
       "path": "docs/fork-modules/features.json",
-      "sha256": "f6310ab016e640aa3ffaaaccb00553f9de18ad3ba39c653dd839a836837b4cce"
+      "sha256": "2b6dac60d3d3603a6eb015e3e257fa56957fce6bef79d88e1609bc901434e7e4"
     },
     {
       "path": "scripts/fork-modules/cleanup-workdirs.mjs",
@@ -6109,7 +6118,7 @@
           "module": "distribution",
           "path": "docs/fork-modules/compat/v1.0.2/distribution.patch",
           "sourceSha256": "341f2501294c4fcba78c81b06d69a3abe2e3745ff308159367bae4a6b96cccb0",
-          "sha256": "242b9e8f47fe8252e475521544dfde481701e17b3d539821ec903ad9da7fdfac"
+          "sha256": "b5029e0ec0f5143ffc3828dc9d859f2d131ac4ae38922d0a5f95813610062b35"
         },
         {
           "module": "lore-lua",
