@@ -859,9 +859,11 @@ export function createMarkdownNarrativeWiki(
                 ? '\\' : '/'}`)) {
             throw new Error('Wiki workspace escapes its memory workspace')
         }
-        // Retired folders: whole-wiki snapshots, and per-document history that
-        // nothing reads (save slots are the way back to an earlier wiki).
-        for (const retired of [workspace.snapshotsDirectory, workspace.historyDirectory]) {
+        // Retired folder: whole-wiki snapshots. Per-document history is no longer
+        // written, but existing `.risubard-history` files are kept in place: they
+        // are user data that play-set/NAS captures still carry, so this fork does
+        // not delete them on read.
+        for (const retired of [workspace.snapshotsDirectory]) {
             let status: Awaited<ReturnType<WikiFileSystem['lstat']>>
             try {
                 status = await fileSystem.lstat(retired)

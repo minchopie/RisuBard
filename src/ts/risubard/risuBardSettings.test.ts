@@ -151,10 +151,14 @@ describe('RisuBard analysis settings', () => {
     test('normalizes the shared canonical writing policy', () => {
         expect(normalizeRisuBardCanonicalWritingStyle(undefined))
             .toBe(RISUBARD_CANONICAL_WRITING_STYLE_DEFAULT)
-        // Standard and ultra-concise were merged into the single built-in style.
-        expect(normalizeRisuBardCanonicalWritingStyle('standard')).toBe('concise')
-        expect(normalizeRisuBardCanonicalWritingStyle('ultra-concise')).toBe('concise')
+        // Personal fork: saved legacy choices stay as saved at every level.
+        expect(normalizeRisuBardCanonicalWritingStyle('standard')).toBe('standard')
+        expect(normalizeRisuBardCanonicalWritingStyle('ultra-concise')).toBe('ultra-concise')
         expect(normalizeRisuBardCanonicalWritingStyle('custom')).toBe('custom')
+        const global = { risuBardCanonicalWritingStyle: 'concise' as const }
+        expect(resolveRisuBardChatSettings(global, { risuBardCanonicalWritingStyle: 'standard' }).risuBardCanonicalWritingStyle).toBe('standard')
+        expect(resolveRisuBardChatSettings(global, {}, { risuBardCanonicalWritingStyle: 'ultra-concise' }).risuBardCanonicalWritingStyle).toBe('ultra-concise')
+        expect(resolveRisuBardChatSettings({ risuBardCanonicalWritingStyle: 'standard' }).risuBardCanonicalWritingStyle).toBe('standard')
         expect(normalizeRisuBardCanonicalWritingStyle('invalid')).toBe('concise')
         expect(normalizeRisuBardCanonicalCustomStyle(`  ${'가'.repeat(1_200)}  `))
             .toBe('가'.repeat(1_000))
@@ -173,7 +177,9 @@ describe('RisuBard analysis settings', () => {
         expect(buildRisuBardCanonicalWritingPolicy('concise', '')).toContain(
             'One short sentence per fact'
         )
-        expect(buildRisuBardCanonicalWritingPolicy('standard', '')).toBe(buildRisuBardCanonicalWritingPolicy('concise', ''))
+        expect(buildRisuBardCanonicalWritingPolicy('standard', '')).toContain('Use natural, complete short sentences')
+        expect(buildRisuBardCanonicalWritingPolicy('ultra-concise', '')).toContain('Use telegraphic sentences and stable field labels')
+        expect(buildRisuBardCanonicalWritingPolicy('standard', '')).not.toContain('One short sentence per fact')
         const custom = buildRisuBardCanonicalWritingPolicy(
             'custom',
             '항목마다 짧은 명사형으로 끝낸다.'

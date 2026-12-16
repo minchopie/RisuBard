@@ -4,6 +4,7 @@ const path = require('node:path');
 const MAX_BYTES = 120;
 const collisionKey = value => value.normalize('NFC').toUpperCase().toLowerCase();
 function truncate(value, max = MAX_BYTES) {
+    if (value.length <= max && Buffer.byteLength(value, 'utf8') <= max) return value;
     let result = '';
     for (const char of value) {
         if (Buffer.byteLength(result + char, 'utf8') > max) break;

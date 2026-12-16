@@ -1097,7 +1097,8 @@ export function setDatabase(data:Database){
     data.collectionOrganizers.wikiPromptPresets = organizeOfficialWikiArchives(
         data.collectionOrganizers.wikiPromptPresets,
         wikiPromptState.presets,
-        data.risuBardWikiPromptOfficialRelease !== wikiPromptState.officialRelease,
+        // Personal fork: an absent stored release equals the '' kept for a preserved list, so it is not an upgrade.
+        (data.risuBardWikiPromptOfficialRelease ?? '') !== wikiPromptState.officialRelease,
     )
     data.risuBardWikiPromptPresets = wikiPromptState.presets
     data.risuBardChatWikiPromptPresetId = wikiPromptState.chatPresetId
@@ -2998,6 +2999,7 @@ export function normalizeChat(chat: Partial<Chat>): Chat {
 }
 
 export interface Chat{
+    risuTransferMedia?: { assets?: Record<string, string>; resolvedAssets?: Record<string, string>; inlays?: Record<string, string>; inlayOrigins?: Record<string, string> }
     bardPainter?: import('../bardPainter/types').PainterChatData
     message: Message[]
     note:string

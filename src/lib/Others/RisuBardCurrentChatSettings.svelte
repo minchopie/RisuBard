@@ -645,6 +645,9 @@
                 <select id="bardwiki-writing-style" value={settings.risuBardCanonicalWritingStyle}
                     onchange={(event) => setValue('risuBardCanonicalWritingStyle', (event.currentTarget as HTMLSelectElement).value as RisuBardChatSettings['risuBardCanonicalWritingStyle'])}>
                     <option value="concise">기본</option><option value="custom">사용자 지정</option>
+                    <!-- Personal fork: a saved legacy style is shown as saved instead of a blank choice. -->
+                    {#if settings.risuBardCanonicalWritingStyle === 'standard'}<option value="standard">표준</option>{/if}
+                    {#if settings.risuBardCanonicalWritingStyle === 'ultra-concise'}<option value="ultra-concise">초압축</option>{/if}
                 </select>
             </div>
             <div class="setting-field" data-chat-setting-field="risuBardWikiWritingLanguage">

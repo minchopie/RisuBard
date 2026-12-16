@@ -216,13 +216,25 @@ function stable(value: unknown): unknown {
     return out
 }
 
+// RisuBard fork 0.9.96-ver8: a card import also copies risu_id, risu_loreCache and risu_bookVersion into each entry's extentions
+// (characterCards.ts); like id, loreCache and the normalized bookVersion they are format copies, not edits.
+const loreFormatCopies = ['risu_id', 'risu_loreCache', 'risu_bookVersion']
+function withoutFormatCopies(entry: Record<string, unknown>): Record<string, unknown> {
+    const ext = entry.extentions
+    if (!ext || typeof ext !== 'object' || Array.isArray(ext)) return entry
+    const rest: Record<string, unknown> = { ...(ext as Record<string, unknown>) }
+    for (const key of loreFormatCopies) delete rest[key]
+    const { extentions: _ext, ...out } = entry
+    return Object.keys(rest).length ? { ...out, extentions: rest } : out
+}
+
 /** Comparable form: drops ids and caches that differ between installs of the same card. */
 function canon(spec: UpdateSpec, field: string, value: unknown): string {
     if (isEmpty(value)) return ''
     let clean = value
     if (spec.lore.has(field) && value && typeof value === 'object') {
         const { id: _id, loreCache: _cache, ...rest } = value as loreBook
-        clean = rest
+        clean = withoutFormatCopies(rest)
     } else if (field === 'vits' && value && typeof value === 'object') {
         const { id: _id, ...rest } = value as { id?: string }
         clean = rest

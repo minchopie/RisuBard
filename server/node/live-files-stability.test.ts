@@ -154,6 +154,7 @@ test.each(['before-publication', 'after-publication'])('failed adoption retries 
         persistCanonicalProjection: (_db: any, options: any) => {
             if (persists++ === 0) { published = failureStage === 'after-publication'; throw new Error('disk full') }
             if (published && options.externalRevision !== 'published') throw new Error('stale revision blocks retry')
+            return { acceptedRevision: 'saved-revision' }
         },
         saveTimers: {}, directWriteTracker: { clear: () => {} }, encodeRisuSaveLegacyBuffer: JSON.stringify,
         kvSet: () => {}, initChatStore: () => {}, computeBufferEtag: () => 'etag', nodeCrypto: { randomUUID: () => 'new' }, logger: { info: () => {} },
@@ -188,7 +189,7 @@ test.each([
             applyExternal: (db: any) => ({ ...db, characters: db.characters.map((character: any) => ({ ...character, desc: 'External edit' })) }),
         },
         preserveLiveFileRecovery: (record: any) => { archives.push(structuredClone(record)); return { path: 'trash/live-files-recovery/r.json', conflicts: 0 } },
-        persistCanonicalProjection: (db: any) => persisted.push(db),
+        persistCanonicalProjection: (db: any) => { persisted.push(db); return { acceptedRevision: 'external' } },
         normalizeJSON: (x: any) => structuredClone(x), reassembleFullDb: (x: any) => x, stripChatsFromDb: (x: any) => x,
         dbCache: cache, DB_HEX_KEY: 'db', saveTimers: timers,
         directWriteTracker: { clear: () => {} }, clearTimeout: () => {},

@@ -42,9 +42,32 @@ describe('trash cleanup', () => {
     })
 
     it('reads the retention days from the environment', () => {
-        expect(retentionDays({})).toBe(14)
+        // Personal fork: off by default; an explicit value opts in.
+        expect(retentionDays({})).toBe(0)
+        expect(retentionDays({ RISUBARD_TRASH_RETENTION_DAYS: '' })).toBe(0)
+        expect(retentionDays({ RISUBARD_TRASH_RETENTION_DAYS: '14' })).toBe(14)
         expect(retentionDays({ RISUBARD_TRASH_RETENTION_DAYS: '3' })).toBe(3)
         expect(retentionDays({ RISUBARD_TRASH_RETENTION_DAYS: '0' })).toBe(0)
-        expect(retentionDays({ RISUBARD_TRASH_RETENTION_DAYS: 'x' })).toBe(14)
+        expect(retentionDays({ RISUBARD_TRASH_RETENTION_DAYS: 'x' })).toBe(0)
+    })
+
+    it('keeps existing trash by default and every recovery copy when cleanup is opted in', async () => {
+        const dataRoot = root()
+        const trash = path.join(dataRoot, 'trash')
+        const files = ['ordinary-old/file.txt', 'live-files-recovery/pending.json',
+            'transaction-recovery/journal/original', 'shutdown-recovery/copy.bin']
+        for (const file of files) {
+            fs.mkdirSync(path.dirname(path.join(trash, file)), { recursive: true })
+            fs.writeFileSync(path.join(trash, file), file)
+        }
+        const later = Date.now() + 30 * DAY
+        expect(await cleanupTrash(dataRoot, { days: retentionDays({}), now: later })).toEqual([])
+        expect(await cleanupTrash(dataRoot, { now: later })).toEqual([])
+        expect(files.every(file => fs.readFileSync(path.join(trash, file), 'utf8') === file)).toBe(true)
+
+        expect(await cleanupTrash(dataRoot, { days: retentionDays({ RISUBARD_TRASH_RETENTION_DAYS: '14' }), now: later }))
+            .toEqual(['ordinary-old'])
+        expect(fs.existsSync(path.join(trash, 'ordinary-old'))).toBe(false)
+        expect(files.slice(1).every(file => fs.readFileSync(path.join(trash, file), 'utf8') === file)).toBe(true)
     })
 })

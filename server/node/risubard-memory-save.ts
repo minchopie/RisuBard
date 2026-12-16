@@ -133,6 +133,11 @@ function parseMemo(value: unknown): string {
     return value
 }
 
+// Transfer hook: the play-set/NAS packagers read save manifests through this export.
+export function parseMemorySaveManifest(value: unknown): StoredMemorySaveManifest {
+    return parseManifest(value)
+}
+
 function parseManifest(value: unknown): StoredMemorySaveManifest {
     if (!isRecord(value)) throw new Error('Invalid memory save manifest')
     const optionalKeys = [

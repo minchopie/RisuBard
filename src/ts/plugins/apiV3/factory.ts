@@ -16,6 +16,7 @@ interface RpcMessage {
     result?: any;
     error?: string;
     abortId?: string;
+    replyPort?: MessagePort;
 }
 
 interface RemoteRef {
@@ -260,10 +261,24 @@ await (async function() {
         window.parent.postMessage(payload, '*', transferables);
     }
 
+    function finishResponse(data, ports) {
+        const req = pendingRequests.get(data.reqId);
+        if (!req) return;
+        pendingRequests.delete(data.reqId);
+        req.port?.close();
+        if (data.error) req.reject(new Error(data.error));
+        else {
+            try {
+                req.resolve(deserializeResult(reconstructStreamsFromPorts(data.result, ports)));
+            } catch (e) {
+                req.reject(e);
+            }
+        }
+    }
+
     function sendRequest(type, payload) {
         return new Promise((resolve, reject) => {
             const reqId = Math.random().toString(36).substring(7);
-            pendingRequests.set(reqId, { resolve, reject });
 
 
             if (payload.args) {
@@ -272,7 +287,27 @@ await (async function() {
 
             const message = { type: type, reqId: reqId, ...payload };
             const transferables = collectTransferables(message);
-            send(message, transferables);
+            let channel;
+            // Large, fresh snapshots can travel directly to the requesting frame.
+            if (type === 'CALL_ROOT' && typeof MessageChannel === 'function' &&
+                ['getCharacter', 'getChar', 'getCharacterFromIndex', 'getChatFromIndex', 'getDatabase'].includes(payload.method)) {
+                try { channel = new MessageChannel(); } catch { /* Use the existing window response. */ }
+            }
+            if (channel) {
+                message.replyPort = channel.port2;
+                transferables.push(channel.port2);
+                channel.port1.onmessage = e => finishResponse(e.data, e.ports);
+                channel.port1.onmessageerror = () => finishResponse({ reqId, error: 'Plugin response could not be deserialized' }, []);
+            }
+            pendingRequests.set(reqId, { resolve, reject, port: channel?.port1 });
+            try {
+                send(message, transferables);
+            } catch (error) {
+                channel?.port1.close();
+                channel?.port2.close();
+                pendingRequests.delete(reqId);
+                reject(error);
+            }
         });
     }
 
@@ -287,18 +322,7 @@ await (async function() {
 
 
         if (data.type === 'RESPONSE' && data.reqId) {
-            const req = pendingRequests.get(data.reqId);
-            if (req) {
-                if (data.error) req.reject(new Error(data.error));
-                else {
-                    try {
-                        req.resolve(deserializeResult(reconstructStreamsFromPorts(data.result, event.ports)));
-                    } catch (e) {
-                        req.reject(e);
-                    }
-                }
-                pendingRequests.delete(data.reqId);
-            }
+            finishResponse(data, event.ports);
         }
 
         else if (data.type === 'EXECUTE_CODE' && data.reqId) {
@@ -381,6 +405,46 @@ await (async function() {
 
 
     const propertyCache = new Map();
+
+    // Older v3 callers use the full script mode and a text-only button.
+    for (const method of ['addRisuScriptHandler', 'removeRisuScriptHandler']) {
+        propertyCache.set(method, (...args) => {
+            if (args[0] === 'editprocess') args[0] = 'process';
+            return sendRequest('CALL_ROOT', { method, args });
+        });
+    }
+    propertyCache.set('registerButton', (...args) => {
+        if (typeof args[0] === 'string') {
+            args[0] = { name: args[0], icon: '', iconType: 'none', location: 'chat' };
+        }
+        return sendRequest('CALL_ROOT', { method: 'registerButton', args });
+    });
+
+    // Keep legacy dashboard markup and styles inside the calling plugin frame.
+    let legacyDialog;
+    for (const method of ['showContainer', 'hideContainer']) {
+        propertyCache.set(method, (...args) => {
+            legacyDialog?.remove();
+            legacyDialog = null;
+            if (method === 'showContainer' && typeof args[0] === 'string' && args[0].trimStart().startsWith('<')) {
+                const dialog = document.createElement('dialog');
+                const close = document.createElement('button');
+                close.textContent = '닫기';
+                close.style.cssText = 'position:sticky;top:0;padding:8px 16px';
+                dialog.style.cssText = 'max-width:92vw;max-height:90vh;overflow:auto;box-sizing:border-box';
+                const panel = document.createElement('div');
+                panel.attachShadow({ mode: 'open' }).innerHTML = args[0];
+                close.onclick = () => dialog.close();
+                dialog.onclose = () => { if (legacyDialog === dialog) window.risuai.hideContainer(); };
+                dialog.append(close, panel);
+                document.body.appendChild(dialog);
+                legacyDialog = dialog;
+                dialog.showModal();
+                args[0] = 'fullscreen';
+            }
+            return sendRequest('CALL_ROOT', { method, args });
+        });
+    }
 
     window.risuai = new Proxy({}, {
         get: (target, prop) => {
@@ -504,7 +568,16 @@ export class SandboxHost {
 
     private collectTransferables(obj: any, transferables: Transferable[] = []): Transferable[] {
         if (!obj || typeof obj !== 'object') return transferables;
-
+        // Plain snapshots dominate plugin reads; retain the original path for platform objects.
+        const prototype = Object.getPrototypeOf(obj);
+        if (!ArrayBuffer.isView(obj) && prototype === Object.prototype && obj.constructor === Object) {
+            Object.values(obj).forEach(value => this.collectTransferables(value, transferables));
+            return transferables;
+        }
+        if (Array.isArray(obj) && prototype === Array.prototype) {
+            obj.forEach(item => this.collectTransferables(item, transferables));
+            return transferables;
+        }
         if (obj instanceof ArrayBuffer ||
             obj instanceof MessagePort ||
             obj instanceof ImageBitmap ||
@@ -522,7 +595,6 @@ export class SandboxHost {
         else if (obj.constructor === Object) {
             Object.values(obj).forEach(value => this.collectTransferables(value, transferables));
         }
-
         return transferables;
     }
 
@@ -909,7 +981,15 @@ export class SandboxHost {
                     console.log('Original response:', response, transferables);
                 }
                 try {
-                    this.iframe.contentWindow?.postMessage(response, '*', transferables);
+                    if (data.replyPort && event.ports.includes(data.replyPort)) {
+                        try {
+                            if (this.messageHandlerRef !== messageHandler) { rollbackStreams(); return; }
+                            data.replyPort.postMessage(response, transferables);
+                        }
+                        finally { data.replyPort.close(); }
+                    } else {
+                        this.iframe.contentWindow?.postMessage(response, '*', transferables);
+                    }
                 } catch (error) {
                     rollbackStreams();
                     try {

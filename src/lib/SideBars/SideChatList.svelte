@@ -31,6 +31,7 @@
     import { completeMemoryWikiFork, forkMemoryWiki } from "src/ts/risubard/memoryWikiFork";
     import { mergeCharacterChats } from "src/ts/risubard/chatMerge";
     import { createUniqueDisplayName } from 'src/ts/displayName';
+    import { chatDeviceLabels, chatDisplayName, newChatName, refreshChatDeviceLabels } from 'src/ts/transfer-sync/chatDeviceLabel';
     import { doingChat, isAnyGenerating } from "src/ts/process/generationState";
     import { isWikiGenerating } from "src/ts/risubard/wikiGenerationState";
     import ChatMergeDialog from "./ChatMergeDialog.svelte";
@@ -55,6 +56,11 @@
     }
 
     let { chara = $bindable() }: Props = $props();
+    // RisuBard (transfer-sync): device marks for this list, read again when the character or its number of chats changes (sync adds copies).
+    $effect(() => {
+        void chara?.chaId; void chara?.chats?.length
+        untrack(() => { void refreshChatDeviceLabels() })
+    })
     let renamingFolderId = $state<string | null>(null)
     let pendingRenameFolderId: string | null = null
     let draggingChat = $state(false)
@@ -146,7 +152,7 @@
         const newChat = {
             message: [] as any[],
             note: '',
-            name: createUniqueDisplayName(`New Chat ${chara.chats.length + 1}`, chara.chats),
+            name: createUniqueDisplayName(newChatName(chara.chats.length), chara.chats),
             localLore: [] as any[],
             fmIndex: -1,
             id: v4(),
@@ -792,7 +798,7 @@
                     onpointerup={cancelLongPress} onpointercancel={cancelLongPress} onpointerleave={() => { cancelLongPress(); hidePreview() }}
                     oncontextmenu={(e) => { if (lastPointerType === 'touch') e.preventDefault() }}
                     class="flex min-w-0 grow items-center text-textcolor border-solid border-0 border-darkborderc p-2 pl-1 cursor-pointer rounded-md">
-                    <span class="truncate">{chat.name}</span>
+                    <span class="truncate">{chatDisplayName(chat, $chatDeviceLabels)}</span>
                 </button>
                 <span data-chat-drag-handle aria-hidden="true" title="끌어서 순서 바꾸기"
                     class="chat-drag-handle hidden shrink-0 cursor-grab items-center self-stretch px-1.5 text-textcolor2 opacity-70 pointer-coarse:flex">

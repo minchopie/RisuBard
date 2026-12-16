@@ -1,3 +1,4 @@
+import { applyPluginCharacterUpdate } from "../pluginData";
 import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginProviderOwners, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
 import { upsertProviderModel, withProviderName } from "../providerRegistry";
 import { SandboxHost } from "./factory";
@@ -674,10 +675,16 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             onError: warnBardWikiCompatibilityFailure,
         })
     }
-    const getPluginCharacter = async () =>
-        decoratePluginCharacter(oldApis.getChar())
-    const setPluginCharacter = (character: any) =>
-        oldApis.setChar(stripBardWikiVirtualMemoryFromCharacter(character))
+    const getPluginCharacter = async () => {
+        const started = performance.now()
+        try { return await decoratePluginCharacter(oldApis.getChar()) }
+        finally { globalThis.__risubardSendTiming?.count('plugin getCharacter', performance.now() - started) }
+    }
+    const setPluginCharacter = (character: any) => {
+        const started = performance.now()
+        try { return oldApis.setChar(stripBardWikiVirtualMemoryFromCharacter(character)) }
+        finally { globalThis.__risubardSendTiming?.count('plugin setCharacter', performance.now() - started) }
+    }
     const getCurrentBardWikiScope = () => {
         const selectedId = get(selectedCharID)
         const character = DBState.db.characters[selectedId]
@@ -951,7 +958,9 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             const charId = charIds[index];
             if(charId){
                 DBState.db.characters[charId] =
-                    stripBardWikiVirtualMemoryFromCharacter(char)
+                    applyPluginCharacterUpdate(
+                        db.characters[charId], stripBardWikiVirtualMemoryFromCharacter(char)
+                    )
             }
         },
         getChatFromIndex: async (characterIndex:number, chatIndex:number) => {

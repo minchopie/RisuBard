@@ -1,3 +1,4 @@
+import { applyPluginCharacterUpdate } from "./pluginData";
 import { get, writable } from "svelte/store";
 import { language } from "../../lang";
 import { getCurrentCharacter, getDatabase, setDatabase, setDatabaseLite } from "../storage/database.svelte";
@@ -546,7 +547,7 @@ export const getV2PluginAPIs = (pluginName = '') => {
         setChar: (char: any) => {
             const db = getDatabase()
             const charid = get(selectedCharID)
-            db.characters[charid] = char
+            db.characters[charid] = applyPluginCharacterUpdate(db.characters[charid], char)
             setDatabaseLite(db)
         },
         addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string }>, options?: PluginV2ProviderOptions) => {

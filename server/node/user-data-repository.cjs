@@ -98,13 +98,31 @@ function serializeMessage(message, keepCheckpoint) {
 }
 
 function* messageChunks(messages) {
+    const limit = 32768;
+    let batch = '';
     let latest = messages.length - 1;
     while (latest >= 0 && !hasCheckpoint(messages[latest])) latest -= 1;
     for (let index = 0; index < messages.length; index += 1) {
         const message = messages[index];
         const keepCheckpoint = index === latest || !hasCheckpoint(message);
-        yield Buffer.from(`${serializeMessage(message, keepCheckpoint)}\n`, 'utf8');
+        let line = serializeMessage(message, keepCheckpoint);
+        if (batch && batch.length + line.length + 1 > limit) {
+            yield Buffer.from(batch, 'utf8');
+            batch = '';
+        }
+        if (line.length >= limit) {
+            for (let start = 0; start < line.length;) {
+                let end = Math.min(start + limit, line.length);
+                // Keep surrogate pairs together across UTF-8 writes.
+                if (end < line.length && (line.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--;
+                yield Buffer.from(line.slice(start, end), 'utf8');
+                start = end;
+            }
+            line = '';
+            batch = '\n';
+        } else batch += line + '\n';
     }
+    if (batch) yield Buffer.from(batch, 'utf8');
 }
 
 function parseMessageBytes(bytes, relativePath, errorCode) {

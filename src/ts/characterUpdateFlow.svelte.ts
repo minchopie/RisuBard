@@ -19,6 +19,7 @@ import {
     CHARACTER_UPDATE, MODULE_UPDATE, applyUpdate, baseSnapshot, findModuleUpdateCandidates, findUpdateCandidates,
     planUpdate, unresolvedItems, type UpdateCandidate, type UpdateChoice, type UpdatePlan, type UpdateSide, type UpdateSpec,
 } from './characterUpdate'
+import { applyAssetMaidPreset, finalizeAssetMaidMerge, keepChatPictures } from './content-updates/characterUpdateRefKeep'
 
 export type UpdateKind = 'character' | 'module'
 
@@ -165,6 +166,8 @@ export async function reviewCharacterUpdate() {
         dialog.folders = loreFolderNames((value as any).globalLore ?? (value as any).lorebook, (incoming as any).globalLore ?? (incoming as any).lorebook)
         dialog.choices = {}
         dialog.edits = {}
+        // RisuBard fork 0.9.96-ver8: the Asset Maid entry starts as the new body carrying the user's references (an edit).
+        if (entity.kind === 'character') applyAssetMaidPreset(dialog, dialog.plan, value as character, incoming as character)
         dialog.showAll = false
         dialog.targetName = entity.name(value)
         dialog.targetBusy = entity.busy(value)
@@ -232,6 +235,8 @@ export async function loadCharacterUpdateBaseFile() {
         const ids = new Set(plan.items.map(item => item.id))
         dialog.plan = plan
         dialog.choices = Object.fromEntries(Object.entries(dialog.choices).filter(([id]) => ids.has(id)))
+        // RisuBard fork 0.9.96-ver8: the Asset Maid preselection follows the new comparison; the user's own picks stay.
+        if (entity.kind === 'character') applyAssetMaidPreset(dialog, plan, value as character, incoming as character)
         dialog.baseSource = { kind: 'file', name: file.name }
     } catch (error) {
         dialog.error = `${language.characterUpdate.baseFileFailed}: ${error instanceof Error ? error.message : String(error)}`
@@ -305,6 +310,10 @@ async function offerUpdate<T extends object>(entity: Entity<T>, incoming: T, can
     const { index, value: current } = find(entity, decision.id)
     if (!current) throw new Error(language.errors.noData)
     const merged = applyUpdate(entity.spec, current, incoming, decision.plan, decision.choices)
+    // RisuBard fork 0.9.96-ver8: Asset Maid references follow their characters and pictures to where the choices put them.
+    if (entity.kind === 'character') finalizeAssetMaidMerge(merged as character, current as character, incoming as character, decision.plan, decision.choices)
+    // RisuBard fork 0.9.102-ver3: pictures the installed chats use by name stay linked (closed chats are read too).
+    if (entity.kind === 'character') await keepChatPictures(merged as character, current as character)
     ;(merged as { updateBase?: string }).updateBase = baseKey
     return { index, current, merged }
 }

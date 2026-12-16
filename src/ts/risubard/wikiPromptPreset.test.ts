@@ -13,6 +13,7 @@ import type { WikiPromptPreset } from './wikiPromptPreset'
 import {
     compileWikiPromptGuide,
     createDefaultWikiPromptPreset,
+    createWikiPromptPreset,
     deleteWikiPromptPreset,
     duplicateWikiPromptPreset,
     normalizeWikiPromptPresetState,
@@ -118,7 +119,9 @@ describe('Wiki prompt presets', () => {
         expect(state.presets[0].blocks.some((block) =>
             block.id.startsWith('default-puzzle-')
         )).toBe(false)
-        expect(state.chatPresetId).toBe(OFFICIAL_WIKI_CURRENT_ID)
+        // Personal fork: an imported list is kept as imported; a missing selection falls back to its first preset.
+        expect(state.presets.map(preset => preset.id)).toEqual(['unsafe'])
+        expect(state.chatPresetId).toBe('unsafe')
     })
 
     test('compiles stage blocks followed by character and chat injections', () => {
@@ -414,9 +417,9 @@ describe('official preset release and archives', () => {
             legacy('official-wiki-261003-v5', previousLocalizedOfficial.preset, '공식기본-261003-v5'),
         ]
         const state = normalizeWikiPromptPresetState({ presets, chatPresetId: 'official-wiki-261003' }, () => 'unused')
-        expect(state.presets.map(preset => preset.name)).toEqual([
-            CURRENT_NAME, '공식기본-261003-v5 Copy', '공식 기본 프리셋 (2026-11-03)', '공식 기본 프리셋 (2026-10-29)', '공식 기본 프리셋 (2026-10-28)',
-        ])
+        // Personal fork: the saved list is not extended or renamed; only the one-locked-official rule still drops extra locked copies.
+        expect(state.presets.map(preset => preset.name)).toEqual(['공식기본', '공식기본-261003-v5 Copy'])
+        expect(state.presets[0]).toEqual(normalizeWikiPromptPresetState({ presets: [current] }, () => 'unused').presets[0])
         expect(officialOf(state.presets).map(preset => preset.id)).toEqual([OFFICIAL_WIKI_CURRENT_ID])
         expect(state.presets.find(preset => preset.id === OFFICIAL_WIKI_V3_BACKUP_ID)).toBeUndefined()
         expect(state.presets.find(preset => preset.id === 'personal-copy')).toEqual(copy)
@@ -437,7 +440,9 @@ describe('official preset release and archives', () => {
 
     test('places archives in their folder and the official preset first only on a release upgrade', () => {
         const mine = duplicateWikiPromptPreset(createDefaultWikiPromptPreset('x'), 'mine')
-        const state = normalizeWikiPromptPresetState({ presets: [mine] }, () => 'unused')
+        // Personal fork: a saved list is kept as saved, so the archives come from a fresh install here.
+        expect(normalizeWikiPromptPresetState({ presets: [mine] }, () => 'unused').presets).toEqual([mine])
+        const state = { presets: [...normalizeWikiPromptPresetState(undefined, () => 'unused').presets, mine] }
         const organized = organizeOfficialWikiArchives(undefined, state.presets, true)
         expect(organized.folders).toEqual([{ id: OFFICIAL_WIKI_ARCHIVE_FOLDER_ID, name: '과거 공식 프리셋', createdAt: 0 }])
         expect(organized.folderByItemId).toEqual({
@@ -454,54 +459,82 @@ describe('official preset release and archives', () => {
     })
 })
 
-test('keeps personal preset selection and policy while installing the official preset', () => {
+// Personal fork: a saved list without an official preset is kept as saved instead of receiving one.
+for (const [label, source, policy] of [
+    ['current', () => createDefaultWikiPromptPreset('seed'), 12],
+    ['imported v11', () => previousRemarkOfficial.preset as WikiPromptPreset, 11],
+    ['imported v10', () => previousOrderOfficial.preset as WikiPromptPreset, 10],
+    ['imported v2', () => previousOfficial.preset as WikiPromptPreset, 2],
+] as const) {
+    test(`keeps a ${label} personal preset, its selection and policy without adding presets`, () => {
+        const personal = duplicateWikiPromptPreset(source(), 'personal')
+        personal.name = 'My wiki'
+        personal.blocks.find(block => block.id === 'main-wiki-guide')!.content = 'Track my custom facts.'
+        const state = normalizeWikiPromptPresetState({ presets: [personal], chatPresetId: personal.id }, () => 'generated')
+        expect(state.chatPresetId).toBe('personal')
+        expect(state.presets[0].writingPolicyVersion).toBe(policy)
+        expect(compileWikiPromptGuide(state.presets[0]).analysis).toContain('Track my custom facts.')
+        expect(state.presets).toEqual([personal])
+        expect(officialOf(state.presets)).toHaveLength(0)
+        expect(normalizeWikiPromptPresetState(state, () => 'unused')).toEqual(state)
+    })
+}
+
+test('rebuilds the locked continuity contract from the declared policy of a saved personal preset', () => {
     const personal = duplicateWikiPromptPreset(createDefaultWikiPromptPreset('seed'), 'personal')
     personal.writingPolicyVersion = 1
-    personal.name = 'My wiki'
     personal.blocks.find(block => block.id === 'main-wiki-guide')!.content = 'Track my custom facts.'
+    const continuity = (preset: WikiPromptPreset) => preset.blocks.find(block => block.id === 'core-character-continuity-contract')!.content
     const state = normalizeWikiPromptPresetState({ presets: [personal], chatPresetId: personal.id }, () => 'generated')
     expect(state.chatPresetId).toBe('personal')
     expect(state.presets[0].writingPolicyVersion).toBe(1)
     expect(compileWikiPromptGuide(state.presets[0]).analysis).toContain('Track my custom facts.')
-    expect(officialOf(state.presets)).toHaveLength(1)
+    expect(officialOf(state.presets)).toHaveLength(0)
+    expect(continuity(state.presets[0])).not.toBe(continuity(personal))
+    expect(continuity(state.presets[0])).not.toContain('A character document is a current card, not a log.')
+    expect(state.presets[0].blocks.find(block => block.id === 'main-wiki-guide')!.content).toBe('Track my custom facts.')
     expect(normalizeWikiPromptPresetState(state, () => 'unused')).toEqual(state)
 })
 
-describe('in-place official preset upgrades', () => {
+// Personal fork: a saved official preset keeps its ID, name, policy and optional toggles; it is not upgraded in place.
+describe('saved official presets are not upgraded in place', () => {
     for (const [label, fixture] of [['v2', previousOfficial.preset], ['v3', previousRecallOfficial.preset]] as const) {
-        test(`upgrades a selected ${label} official preset while retaining its ID and optional toggles`, () => {
+        test(`keeps a selected ${label} official preset with its ID, policy and optional toggles`, () => {
             const old = structuredClone(fixture) as WikiPromptPreset
             old.id = `selected-${label}`
             old.blocks.find(block => block.id === 'default-character-equipment')!.enabled = false
             old.blocks.find(block => block.id === 'default-length-compression')!.enabled = true
             const state = normalizeWikiPromptPresetState({ presets: [old], chatPresetId: old.id }, () => 'unused')
             const selected = resolveWikiPromptPreset(state.presets, state.chatPresetId)!
-            expect(selected).toMatchObject({ id: old.id, name: CURRENT_NAME, builtin: true, writingPolicyVersion: 12 })
+            expect(selected).toMatchObject({ id: old.id, name: old.name, builtin: true, writingPolicyVersion: old.writingPolicyVersion ?? 1 })
+            expect(state.presets).toHaveLength(1)
             expect(selected.blocks.find(block => block.id === 'default-character-equipment')?.enabled).toBe(false)
             expect(selected.blocks.find(block => block.id === 'default-length-compression')?.enabled).toBe(true)
         })
     }
 
-    test('upgrades v4 in place and enables compression', () => {
+    test('keeps v4 in place with its stored compression toggle', () => {
         const old = structuredClone(previousCurrentStateOfficial.preset) as WikiPromptPreset
         old.id = OFFICIAL_WIKI_CURRENT_ID
         old.blocks.find(block => block.id === 'default-character-equipment')!.enabled = false
+        const storedCompression = old.blocks.find(block => block.id === 'default-length-compression')?.enabled
         const state = normalizeWikiPromptPresetState({ presets: [old], chatPresetId: old.id }, () => 'unused')
         const selected = resolveWikiPromptPreset(state.presets, state.chatPresetId)!
-        expect(selected).toMatchObject({ id: old.id, name: CURRENT_NAME, writingPolicyVersion: 12 })
+        expect(selected).toMatchObject({ id: old.id, name: old.name, writingPolicyVersion: 4 })
         expect(selected.blocks.find(block => block.id === 'default-character-equipment')?.enabled).toBe(false)
-        expect(selected.blocks.find(block => block.id === 'default-length-compression')?.enabled).toBe(true)
+        expect(selected.blocks.find(block => block.id === 'default-length-compression')?.enabled).toBe(storedCompression)
     })
 
-    test('upgrades v5 in place and keeps its compression choice', () => {
+    test('keeps v5 in place with its compression choice while a new official preset gets the current card contract', () => {
         const old = structuredClone(previousLocalizedOfficial.preset) as WikiPromptPreset
         old.id = OFFICIAL_WIKI_CURRENT_ID
         old.blocks.find(block => block.id === 'default-length-compression')!.enabled = false
         const state = normalizeWikiPromptPresetState({ presets: [old], chatPresetId: old.id }, () => 'unused')
         const selected = resolveWikiPromptPreset(state.presets, state.chatPresetId)!
-        expect(selected).toMatchObject({ id: old.id, name: CURRENT_NAME, writingPolicyVersion: 12 })
+        expect(selected).toMatchObject({ id: old.id, name: old.name, writingPolicyVersion: 5 })
         expect(selected.blocks.find(block => block.id === 'default-length-compression')?.enabled).toBe(false)
-        const continuity = selected.blocks.find(block => block.id === 'core-character-continuity-contract')!.content
+        const continuity = normalizeWikiPromptPresetState(undefined, () => 'unused').presets[0].blocks
+            .find(block => block.id === 'core-character-continuity-contract')!.content
         expect(continuity).toContain('A character document is a current card, not a log.')
         expect(continuity).not.toContain('Silence is not')
         expect(continuity).not.toContain('Retain who met whom and what each person learned.')
@@ -510,21 +543,74 @@ describe('in-place official preset upgrades', () => {
         expect(continuity).toContain('Every update rewrites the card; it never only appends.')
     })
 
-    test('upgrades the 2026-10-21 official preset so responses stop inventing unsupported past facts', () => {
+    // Personal fork: a saved list from the 2026-10-21 release is kept as saved; the new rules reach new installs and new presets.
+    test('keeps a saved 2026-10-21 official preset as saved while new presets stop inventing unsupported past facts', () => {
         const old = structuredClone(previousFictionOfficial.preset) as WikiPromptPreset
         old.id = OFFICIAL_WIKI_CURRENT_ID
         const before = old.blocks.find(block => block.id === 'default-recall-response')!.content!
         const state = normalizeWikiPromptPresetState({ presets: [old], chatPresetId: old.id, officialRelease: '2026-10-21' }, () => 'unused')
         const selected = resolveWikiPromptPreset(state.presets, state.chatPresetId)!
-        expect(selected).toMatchObject({ id: old.id, name: CURRENT_NAME, builtin: true, writingPolicyVersion: 12 })
-        const response = compileWikiPromptGuide(selected).response
+        expect(selected).toMatchObject({ id: old.id, name: old.name, builtin: true, writingPolicyVersion: 7 })
+        expect(state.presets.map(preset => preset.id)).toEqual([old.id])
+        expect(state.officialRelease).toBe('2026-10-21')
+        expect(compileWikiPromptGuide(selected)).toEqual(compileWikiPromptGuide(old))
         expect(before).toContain('Missing context remains uncertain.')
+        const response = compileWikiPromptGuide(createWikiPromptPreset('new-preset')).response
         expect(response).toContain('Do not invent past facts that no supplied source supports')
         expect(response).not.toContain('Missing context remains uncertain.')
         // An in-character reply is not told to admit ignorance.
         expect(response).not.toMatch(/say (?:that )?you do not know|admit/i)
-        // Later releases have retired the 2026-10-21 archive.
-        expect(state.presets.find(preset => preset.id === OFFICIAL_WIKI_V7_BACKUP_ID)).toBeUndefined()
+    })
+
+    test('keeps a saved earlier-release list, an edited retired archive ID and its selection across reloads', () => {
+        const official = { ...(structuredClone(previousFictionOfficial.preset) as WikiPromptPreset), id: OFFICIAL_WIKI_CURRENT_ID }
+        const edited = duplicateWikiPromptPreset(previousOctoberOfficial.preset as WikiPromptPreset, OFFICIAL_WIKI_V6_BACKUP_ID)
+        edited.name = 'My edited archive'
+        edited.blocks.find(block => block.id === 'main-wiki-guide')!.content = 'My archive edit.'
+        const personal = duplicateWikiPromptPreset(official, 'personal')
+        const saved = { presets: [personal, edited, official], chatPresetId: edited.id, officialRelease: '2026-10-21' }
+        const state = normalizeWikiPromptPresetState(structuredClone(saved), () => 'unused')
+        expect(state).toEqual(normalizeWikiPromptPresetState(structuredClone(state), () => 'unused'))
+        expect(state.presets.map(preset => [preset.id, preset.name, preset.builtin, preset.writingPolicyVersion]))
+            .toEqual(saved.presets.map(preset => [preset.id, preset.name, preset.builtin, preset.writingPolicyVersion]))
+        expect(state.chatPresetId).toBe(edited.id)
+        expect(state.officialRelease).toBe('2026-10-21')
+        expect(compileWikiPromptGuide(state.presets[1]).analysis).toContain('My archive edit.')
+        const organizer = { folders: [], folderByItemId: {}, itemOrder: saved.presets.map(preset => preset.id) }
+        expect(organizeOfficialWikiArchives(organizer, state.presets, saved.officialRelease !== state.officialRelease))
+            .toEqual(organizer)
+        // An empty saved list still receives the current release.
+        expect(normalizeWikiPromptPresetState({ presets: [], officialRelease: '2026-10-21' }, () => 'unused').officialRelease)
+            .toBe(OFFICIAL_WIKI_RELEASE)
+    })
+
+    test('keeps a saved list without a release, its selected retired archive ID and a custom folder', () => {
+        const official = { ...(structuredClone(previousFictionOfficial.preset) as WikiPromptPreset), id: OFFICIAL_WIKI_CURRENT_ID }
+        const retired = duplicateWikiPromptPreset(previousOctoberOfficial.preset as WikiPromptPreset, OFFICIAL_WIKI_V6_BACKUP_ID)
+        retired.blocks.find(block => block.id === 'main-wiki-guide')!.content = 'My retired archive edit.'
+        const saved = { presets: [official, retired], chatPresetId: retired.id }
+        const state = normalizeWikiPromptPresetState(structuredClone(saved), () => 'unused')
+        expect(state.presets.map(preset => [preset.id, preset.name, preset.writingPolicyVersion]))
+            .toEqual(saved.presets.map(preset => [preset.id, preset.name, preset.writingPolicyVersion]))
+        expect(state.chatPresetId).toBe(retired.id)
+        expect(state.officialRelease).toBe('')
+        expect(compileWikiPromptGuide(resolveWikiPromptPreset(state.presets, state.chatPresetId)!).analysis).toContain('My retired archive edit.')
+        expect(normalizeWikiPromptPresetState(structuredClone(state), () => 'unused')).toEqual(state)
+        // database.svelte.ts compares the stored release (absent counts as '') with the returned one.
+        const organizer = { folders: [{ id: 'mine', name: 'Mine', createdAt: 0 }], folderByItemId: { [official.id]: 'mine' }, itemOrder: [retired.id, official.id] }
+        expect(organizeOfficialWikiArchives(organizer, state.presets, ('' as string) !== state.officialRelease)).toEqual(organizer)
+    })
+
+    test('keeps an edited official name and an older policy saved under the current release', () => {
+        const edited = createDefaultWikiPromptPreset(OFFICIAL_WIKI_CURRENT_ID)
+        edited.name = 'My official name'
+        edited.blocks.find(block => block.id === 'main-wiki-guide')!.content = 'My official text.'
+        const edit = normalizeWikiPromptPresetState({ presets: [edited], chatPresetId: edited.id, officialRelease: OFFICIAL_WIKI_RELEASE }, () => 'unused')
+        expect(edit.presets).toEqual([edited])
+        const older = { ...(structuredClone(previousFictionOfficial.preset) as WikiPromptPreset), id: OFFICIAL_WIKI_CURRENT_ID }
+        const kept = normalizeWikiPromptPresetState({ presets: [older], chatPresetId: older.id, officialRelease: OFFICIAL_WIKI_RELEASE }, () => 'unused')
+        expect(kept.presets[0]).toMatchObject({ id: older.id, name: older.name, builtin: true, writingPolicyVersion: 7 })
+        expect(compileWikiPromptGuide(kept.presets[0])).toEqual(compileWikiPromptGuide(older))
     })
 
     test('optional compression survives normalization and does not discard essential facts', () => {
