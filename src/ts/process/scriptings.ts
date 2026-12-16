@@ -19,6 +19,7 @@ import { fetchNative, readImage } from "../globalApi.svelte";
 import { loadLoreBookV3Prompt } from './lorebook.svelte';
 import { getPersonaPrompt, getUserName, getUserIcon } from '../util';
 import { resolveGenerationTarget, type GenerationTarget } from './generationTarget';
+import { luaChatEntry } from './luaChatEntry';
 import { mergeLuaFullChat } from './luaFullChat';
 import { debugTiming } from '../debugTiming';
 let luaFactory:LuaFactory
@@ -291,13 +292,8 @@ export async function runScripted(code:string, arg:{
             })
 
             declareAPI('getFullChatMain', (id:string) => {
-                const data = JSON.stringify(ScriptingEngineState.chat.message.map((v) => {
-                    return {
-                        role: v.role,
-                        data: v.data,
-                        time: v.time ?? 0
-                    }
-                }))
+                // fork lore-lua: each message also carries its id (chatId), as the request's chat messages do in memo
+                const data = JSON.stringify(ScriptingEngineState.chat.message.map(luaChatEntry))
                 return data
             })
 
@@ -1106,7 +1102,7 @@ export async function runScripted(code:string, arg:{
                 return ''
             })
 
-            console.log('Running Lua code:', code)
+            console.log('Running Lua code:', `${code.length} chars`)
             if(ScriptingEngineState.type === 'lua'){
                 await ScriptingEngineState.engine?.doString(luaCodeWrapper(code))
             }
@@ -1116,6 +1112,7 @@ export async function runScripted(code:string, arg:{
             ScriptingEngineState.code = code
             ScriptingEngineState.permissionFingerprint = permissionFingerprint
             debugTiming.engine(mode, performance.now() - timingEngineStart)
+            globalThis.__risubardSendTiming?.count('Lua engine build', performance.now() - timingEngineStart)
         }
         let accessKey = v4()
         if(mode === 'editDisplay'){
@@ -1228,7 +1225,7 @@ export async function runScripted(code:string, arg:{
         ScriptingSafeIds.delete(accessKey)
         ScriptingEditDisplayIds.delete(accessKey)
         ScriptingLowLevelIds.delete(accessKey)
-        debugTiming.lua(mode, performance.now() - timingRunStart)
+        debugTiming.lua(mode, performance.now() - timingRunStart); globalThis.__risubardSendTiming?.count('Lua run ' + mode, performance.now() - timingRunStart)
         chat = ScriptingEngineState.chat
 
         return {
@@ -1241,7 +1238,8 @@ export async function runScripted(code:string, arg:{
 }
 
 async function makeLuaFactory(){
-    const _luaFactory = new LuaFactory()
+    // Wasmoon's environment bootstrap aborts when the host entrypoint contains Korean characters.
+    const _luaFactory = new LuaFactory(undefined, { _: './risubard' })
     async function mountFile(name:string){
         let code = ''
         for(let i = 0; i < 3; i++){

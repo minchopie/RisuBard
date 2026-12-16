@@ -16,6 +16,7 @@ import {
     serializeMemoryWriterDraft,
     buildMemoryWriterSystemPrompt,
 } from '../../src/ts/risubard/analysis/memoryWriter'
+import { combinedMemorySchema } from '../../src/ts/risubard/analysis/combinedMemory'
 
 describe('BardWiki memory writer skill', () => {
     test('isolates invalid and missing entries while retaining validated batch entries', () => {
@@ -615,5 +616,41 @@ describe('BardWiki memory writer skill', () => {
         expect(() => parse([{ heading: 'A', operation: 'edit', content: '', add: [], replace: [],
             remove: [{ index: 0, reason: 'forgotten', mergedInto: null }] }])).toThrow(/remove\[0\]/)
         expect(() => parse([{ heading: '', operation: 'edit', content: '', add: ['y'], replace: [], remove: [] }])).toThrow()
+    })
+
+    // RisuBard 0.9.96-ver6: Google AI Studio refuses the schema with these maxItems; the parser keeps the same bounds.
+    test('leaves the 24-section and 128-edit bounds to the parser, keeping the document count in the schema', () => {
+        for (const schema of [JSON.parse(buildCanonicalBatchSchema(2)).properties.documents,
+            JSON.parse(canonicalBatchSchema).properties.documents,
+            JSON.parse(combinedMemorySchema()).properties.canonicalPatches]) {
+            const sections = schema.items.properties.sections
+            expect(sections.minItems).toBe(0)
+            expect(sections.maxItems).toBeUndefined()
+            for (const key of ['add', 'replace', 'remove']) expect(sections.items.properties[key].maxItems).toBeUndefined()
+        }
+        expect(JSON.parse(buildCanonicalBatchSchema(2)).properties.documents).toMatchObject({ minItems: 2, maxItems: 2 })
+        expect(JSON.parse(buildCanonicalBatchSchema(2)).properties.documents.items.properties.candidateIndex.maximum).toBe(1)
+        expect(JSON.parse(buildCanonicalSingleSchema()).properties.sections.maxItems).toBeUndefined()
+
+        const section = (index: number) => ({ heading: `절 ${index}`, operation: 'upsert', content: `- 항목 ${index}` })
+        const batch = (sections: unknown[]) => JSON.stringify({ documents: [{ candidateIndex: 0, sections }] })
+        expect(parseCanonicalBatch(batch(Array.from({ length: 24 }, (_, index) => section(index))), 1).documents[0].sections).toHaveLength(24)
+        expect(() => parseCanonicalBatch(batch(Array.from({ length: 25 }, (_, index) => section(index))), 1)).toThrow(/sections must be an array of at most 24 items/)
+        expect(() => parseCanonicalSingle(JSON.stringify({ sections: Array.from({ length: 25 }, (_, index) => section(index)) }))).toThrow(/at most 24/)
+        const isolated = parseCanonicalBatchIsolated(JSON.stringify({ documents: [
+            { candidateIndex: 0, sections: Array.from({ length: 25 }, (_, index) => section(index)) },
+            { candidateIndex: 1, sections: [section(0)] },
+        ] }), 2)
+        expect(isolated.documents.map((document) => document.candidateIndex)).toEqual([1])
+        expect(isolated.failures.map((failure) => [failure.candidateIndex, failure.error.message])).toEqual([[0, expect.stringMatching(/at most 24/)]])
+
+        const edit = (key: 'add' | 'replace' | 'remove', count: number) => ({ heading: 'A', operation: 'edit', content: '',
+            add: [], replace: [], remove: [], [key]: Array.from({ length: count }, (_, index) => key === 'add' ? `추가 ${index}`
+                : key === 'replace' ? { index, text: `고침 ${index}` } : { index, reason: 'superseded', mergedInto: null }) })
+        for (const key of ['add', 'replace', 'remove'] as const) {
+            const parsed = parseCanonicalBatch(batch([edit(key, 128)]), 1).documents[0].sections[0] as { edits: Record<string, unknown[]> }
+            expect(parsed.edits[key]).toHaveLength(128)
+            expect(() => parseCanonicalBatch(batch([edit(key, 129)]), 1)).toThrow(new RegExp(`\\.${key} must be an array of at most 128 items`))
+        }
     })
 })

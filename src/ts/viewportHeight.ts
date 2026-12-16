@@ -31,6 +31,8 @@ export function installDynamicViewportHeight() {
     if (typeof window === 'undefined') return
     const vv = window.visualViewport
     if (!vv) return
+    // The APK resizes its WebView for IME insets; it has no browser pan/lift path.
+    const embeddedAndroid = /\bRisuBardAndroid\//.test(navigator.userAgent)
     let raf = 0
     const isEditable = (el: Element | null) => {
         const he = el as HTMLElement | null
@@ -39,7 +41,7 @@ export function installDynamicViewportHeight() {
     const apply = () => {
         raf = 0
         if (Math.abs(vv.scale - 1) > 0.01) return
-        if (isEditable(document.activeElement) && window.innerHeight - vv.height > KEYBOARD_MIN_HEIGHT) return
+        if (!embeddedAndroid && isEditable(document.activeElement) && window.innerHeight - vv.height > KEYBOARD_MIN_HEIGHT) return
         document.documentElement.style.setProperty('--risu-height-size', `${Math.round(vv.height)}px`)
     }
     const schedule = () => { if (!raf) raf = requestAnimationFrame(apply) }

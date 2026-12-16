@@ -4,9 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_RETENTION_DAYS = 14;
-// Holds the pending recovery journal, which must outlive its age.
-const KEEP = new Set(['live-files-recovery']);
+// Personal fork: automatic deletion is off unless RISUBARD_TRASH_RETENTION_DAYS opts in, so trash that existed
+// before this release is never removed by an upgrade alone.
+const DEFAULT_RETENTION_DAYS = 0;
+// Holds the pending recovery journal, which must outlive its age; the fork's interrupted-transaction and
+// shutdown recovery copies are recovery data too and are never swept.
+const KEEP = new Set(['live-files-recovery', 'transaction-recovery', 'shutdown-recovery']);
 
 function retentionDays(env = process.env) {
     const raw = env.RISUBARD_TRASH_RETENTION_DAYS;

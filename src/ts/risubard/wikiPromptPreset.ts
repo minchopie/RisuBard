@@ -628,11 +628,14 @@ export function normalizeWikiPromptPresetState(
         : []
     const storedRelease = boundedText(source.officialRelease, 40)
     const upgrading = storedRelease !== OFFICIAL_WIKI_RELEASE
+    // Personal fork: any existing non-empty saved list keeps its IDs, order, names, policies, selection and stored release
+    // (each preset is still validated by normalizePreset); only a missing or empty list takes the current official release path.
+    const preserving = rawPresets.length > 0
     // An archive is added once, when its release is superseded; a deleted archive stays deleted.
-    const newArchives = upgrading
+    const newArchives = upgrading && !preserving
         ? OFFICIAL_WIKI_ARCHIVES.filter(archive => !storedRelease || archive.date >= storedRelease)
         : []
-    const replacedIds = new Set([...RETIRED_OFFICIAL_IDS, ...newArchives.map(archive => archive.id)])
+    const replacedIds = new Set(preserving ? [] : [...RETIRED_OFFICIAL_IDS, ...newArchives.map(archive => archive.id)])
     const presets: WikiPromptPreset[] = []
     let official: WikiPromptPreset | undefined
     for (const preset of rawPresets) {
@@ -645,8 +648,17 @@ export function normalizeWikiPromptPresetState(
         }
         // Only one official preset stays locked; it keeps its stable ID and optional toggles.
         if (official) continue
-        official = normalized.writingPolicyVersion === 12 ? normalized : upgradeOfficialPreset(normalized)
+        official = preserving || normalized.writingPolicyVersion === 12 ? normalized : upgradeOfficialPreset(normalized)
         presets.push(official)
+    }
+    if (preserving) {
+        const ids = new Set(presets.map((preset) => preset.id))
+        const chatPresetId = boundedText(source.chatPresetId, 120)
+        return {
+            presets,
+            chatPresetId: ids.has(chatPresetId) ? chatPresetId : (official ?? presets[0]).id,
+            officialRelease: storedRelease,
+        }
     }
     if (!official) {
         official = createDefaultWikiPromptPreset(OFFICIAL_WIKI_CURRENT_ID)

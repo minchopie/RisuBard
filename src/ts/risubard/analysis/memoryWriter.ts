@@ -176,6 +176,13 @@ export const rebootBatchDraftSchema = buildRebootBatchDraftSchema()
 
 export const CANONICAL_EDIT_MAX_ITEMS = 128
 
+// RisuBard 0.9.96-ver6: sections carries no maxItems (24) and add/replace/remove carry no maxItems (CANONICAL_EDIT_MAX_ITEMS).
+// Google AI Studio (also through OpenRouter) rejects this schema with them: "too many states for serving" (2026-11-17 calls:
+// without the four it is accepted; without only the three 128s, or only the sections bounds, it is not). That made every turn's
+// canonical batch and memory draft (combinedMemorySchema embeds these sections) a refused call plus the prompt-schema fallback.
+// The same bounds are still checked after the answer: parseCanonicalBatch rejects more than 24 sections per document and
+// parseCanonicalUnitEdits more than CANONICAL_EDIT_MAX_ITEMS add/replace/remove items of an edit section. The document count,
+// candidateIndex range, sections minItems 0 and every other keyword are unchanged.
 export function buildCanonicalBatchSchema(candidateCount?: number): string {
     if (candidateCount !== undefined
         && (!Number.isSafeInteger(candidateCount) || candidateCount < 1)) {
@@ -205,7 +212,7 @@ export function buildCanonicalBatchSchema(candidateCount?: number): string {
                             }),
                         },
                         sections: {
-                            type: 'array', minItems: 0, maxItems: 24,
+                            type: 'array', minItems: 0,
                             items: {
                                 type: 'object',
                                 additionalProperties: false,
@@ -219,11 +226,11 @@ export function buildCanonicalBatchSchema(candidateCount?: number): string {
                                     },
                                     content: { type: 'string' },
                                     add: {
-                                        type: 'array', maxItems: CANONICAL_EDIT_MAX_ITEMS,
+                                        type: 'array',
                                         items: { type: 'string', minLength: 1 },
                                     },
                                     replace: {
-                                        type: 'array', maxItems: CANONICAL_EDIT_MAX_ITEMS,
+                                        type: 'array',
                                         items: {
                                             type: 'object', additionalProperties: false,
                                             required: ['index', 'text'],
@@ -234,7 +241,7 @@ export function buildCanonicalBatchSchema(candidateCount?: number): string {
                                         },
                                     },
                                     remove: {
-                                        type: 'array', maxItems: CANONICAL_EDIT_MAX_ITEMS,
+                                        type: 'array',
                                         items: {
                                             type: 'object', additionalProperties: false,
                                             required: ['index', 'reason', 'mergedInto'],

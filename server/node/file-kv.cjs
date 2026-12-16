@@ -34,6 +34,11 @@ async function inspectFileAsync(filePath) {
     return { hash: hash.digest('hex'), size };
 }
 
+function assetFileVersion(stat) {
+    if (!stat.isFile()) throw new Error('NAS asset source is not a regular file');
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 async function mapWithConcurrency(items, concurrency, mapper) {
     const results = new Array(items.length);
     let nextIndex = 0;
@@ -285,6 +290,113 @@ function createFileKv(options = {}) {
         }
         if (digest(value) !== entry.object) throw new Error(`Content object checksum mismatch for ${key}`);
         return value;
+    }
+
+    // Files may predate this process or have been repaired outside the writer.
+    const verifiedAssetFiles = new Map();
+    const nasCheckpoint = 'kv/nas-asset-verification.json';
+    const checkpointPath = resolveInside(dataRoot, nasCheckpoint);
+    let verifiedSinceCheckpoint = null;
+
+    function readNasCheckpoint(file) {
+        if (fs.statSync(file).size > 16 * 1024 * 1024) return null;
+        const { entries, checksum } = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return Array.isArray(entries) && entries.length <= 50_000
+            && digest(JSON.stringify(entries)) === checksum ? entries : null;
+    }
+
+    function writeNasCheckpoint() {
+        const entries = [...verifiedAssetFiles];
+        const bytes = JSON.stringify(entries);
+        let backup = false;
+        try { backup = !!readNasCheckpoint(checkpointPath); } catch { /* Keep any previous valid backup. */ }
+        atomicWriteFile(dataRoot, nasCheckpoint, JSON.stringify({ entries, checksum: digest(bytes) }), { backup, checksumSidecar: false });
+    }
+
+    // Resume interrupted captures with the same metadata checks as the in-memory cache.
+    // The NAS wire records and the committed blob store never reference this local hint.
+    async function kvWithNasAssetVerification(run) {
+        if (verifiedSinceCheckpoint !== null) return run();
+        for (const suffix of ['', '.bak']) {
+            try {
+                const entries = readNasCheckpoint(checkpointPath + suffix);
+                if (!entries) continue;
+                for (const row of entries) {
+                    if (!Array.isArray(row) || typeof row[0] !== 'string' || typeof row[1]?.version !== 'string' || !/^[a-f0-9]{64}$/.test(row[1]?.hash)) continue;
+                    if (verifiedAssetFiles.size >= 50_000) break;
+                    if (!verifiedAssetFiles.has(row[0])) verifiedAssetFiles.set(row[0], row[1]);
+                }
+                break;
+            } catch { /* An interrupted or unreadable cache can always be rebuilt. */ }
+        }
+        verifiedSinceCheckpoint = 0;
+        try {
+            const result = await run();
+            for (const suffix of ['', '.sha256', '.bak', '.bak.sha256']) {
+                try { fs.rmSync(checkpointPath + suffix, { force: true }); } catch { /* Only a cache. */ }
+            }
+            return result;
+        } finally { verifiedSinceCheckpoint = null; }
+    }
+
+    async function verifyAssetSource(key, source, hash, stage) {
+        const version = async () => assetFileVersion(await fsp.lstat(source, { bigint: true }));
+        const relativeSource = path.relative(dataRoot, source);
+        const before = await version(), cached = verifiedAssetFiles.get(relativeSource);
+        const destination = stage?.(hash);
+        if (destination) await fsp.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+        const needsVerification = cached?.version !== before || cached.hash !== hash;
+        if (destination || needsVerification) {
+            if ((await inspectFileAsync(destination ?? source)).hash !== hash) throw new Error(`Content object checksum mismatch for ${key}`);
+            if (!destination && await version() !== before) throw new Error(`Content object changed while verifying ${key}`);
+        }
+        if (needsVerification) {
+            if (verifiedAssetFiles.size >= 50_000) verifiedAssetFiles.delete(verifiedAssetFiles.keys().next().value);
+            verifiedAssetFiles.set(relativeSource, { version: before, hash });
+            if (verifiedSinceCheckpoint !== null && ++verifiedSinceCheckpoint === 256) {
+                verifiedSinceCheckpoint = 0;
+                try { writeNasCheckpoint(); } catch { /* Capture can proceed without a checkpoint. */ }
+            }
+        }
+        return { path: destination ?? source, hash };
+    }
+
+    async function kvVerifiedAssetFile(key, stage) {
+        const entry = entryOf(key);
+        if (entry?.updatedAt == null) return null;
+        if (!/^[a-f0-9]{64}$/.test(entry.object)) throw new Error(`Invalid content object for ${key}`);
+        if (entry.store) return verifyAssetSource(key, assetStore.pathOf(key), entry.object, stage);
+        try { return await verifyAssetSource(key, resolveInside(dataRoot, path.join('kv', 'objects', entry.object)), entry.object, stage); }
+        catch (error) {
+            if (error.code !== 'ENOENT' || parseStoreKey(key)?.digest !== entry.object || !assetStore.has(key)) throw error;
+            return verifyAssetSource(key, assetStore.pathOf(key), entry.object, stage);
+        }
+    }
+
+    // Streams one stored value to `destination` for play-set/sync media staging.
+    // The source follows kvGetOriginal: a store-only key reads its asset-store
+    // file; a manifest/retired entry reads kv/objects, and only a missing object
+    // (ENOENT) whose key names the same digest falls back to the store file. A
+    // corrupt object, a digest mismatch or any other I/O error is reported, never
+    // served from another location.
+    async function kvExportFile(key, destination) {
+        const entry = entryOf(key);
+        if (!entry) return false;
+        let source = entry.store ? assetStore.pathOf(key) : resolveInside(dataRoot, path.join('kv', 'objects', entry.object));
+        let inspected;
+        try { inspected = await inspectFileAsync(source); }
+        catch (error) {
+            if (entry.store || error.code !== 'ENOENT' || parseStoreKey(key)?.digest !== entry.object || !assetStore.has(key)) throw error;
+            source = assetStore.pathOf(key);
+            inspected = await inspectFileAsync(source);
+        }
+        if (inspected.hash !== entry.object) throw new Error(`Content object checksum mismatch for ${key}`);
+        await fsp.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+        if ((await inspectFileAsync(destination)).hash !== entry.object) {
+            await fsp.unlink(destination);
+            throw new Error(`Content object changed while exporting ${key}`);
+        }
+        return true;
     }
 
     function kvSet(key, value) {
@@ -873,6 +985,9 @@ function createFileKv(options = {}) {
 
     return {
         kvGet,
+        kvExportFile,
+        kvVerifiedAssetFile,
+        kvWithNasAssetVerification,
         kvSet,
         kvSetMany,
         kvSetManyAsync,

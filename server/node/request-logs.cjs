@@ -68,6 +68,21 @@ function normalizeInjectionManifest(value) {
     return { totalTokens: toNonNegInt(raw.totalTokens), items, ...(raw.estimated ? { estimated: true } : {}) };
 }
 
+function summarizeEmbeddingResponse(body) {
+    let vectors = 0;
+    const dimensions = new Set();
+    try {
+        const visit = value => {
+            if (Array.isArray(value)) {
+                if (value.length && value.every(Number.isFinite)) { vectors++; dimensions.add(value.length); }
+                else value.forEach(visit);
+            } else if (value && typeof value === 'object') Object.values(value).forEach(visit);
+        };
+        visit(JSON.parse(body));
+        return JSON.stringify({ vectors, dimensions: [...dimensions].sort((a, b) => a - b) });
+    } catch { return '[embedding response omitted]'; }
+}
+
 function dayKey(timestamp) {
     const d = new Date(timestamp);
     const pad = n => String(n).padStart(2, '0');
@@ -78,7 +93,7 @@ function normalizeEntry(entry) {
     const timestamp = typeof entry.timestamp === 'number' ? entry.timestamp : Date.now();
     const headers = entry.requestHeaders != null ? truncateTail(maskSensitive(String(entry.requestHeaders)), MAX_HEADER_BYTES) : { text: null, truncated: false };
     const body = entry.requestBody != null ? truncateBody(maskSensitive(String(entry.requestBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
-    const response = entry.responseBody != null ? truncateTail(maskSensitive(String(entry.responseBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
+    const response = entry.responseBody != null ? truncateTail(entry.category === 'embedding' ? summarizeEmbeddingResponse(String(entry.responseBody)) : maskSensitive(String(entry.responseBody)), MAX_BODY_BYTES) : { text: null, truncated: false };
     const injectionManifest = normalizeInjectionManifest(entry.injectionManifest);
     const sizeBytes = Buffer.byteLength(headers.text ?? '', 'utf8') + Buffer.byteLength(body.text ?? '', 'utf8') + Buffer.byteLength(response.text ?? '', 'utf8') + Buffer.byteLength(injectionManifest ? JSON.stringify(injectionManifest) : '', 'utf8');
     return {
@@ -173,6 +188,16 @@ function summarize(rows) {
     };
 }
 
+function readTrimRatio(value) {
+    const ratio = Number(value);
+    // Outside 0.5..1 (or unset) keeps the previous behavior: trim exactly to the cap.
+    return Number.isFinite(ratio) && ratio >= 0.5 && ratio < 1 ? ratio : 1;
+}
+
+function readRotateBackup(value) {
+    return !(value === false || value === '0' || value === 'false');
+}
+
 const parseCsv = value => typeof value === 'string' && value.length ? value.split(',').filter(Boolean) : undefined;
 const parseNum = value => value ? Number(value) : undefined;
 
@@ -185,6 +210,13 @@ function createRequestLogs(opts = {}) {
     const maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_BYTES;
     const minRows = opts.minRows ?? MIN_ROWS;
     const rotateEvery = opts.rotateEveryNRows ?? ROTATE_EVERY_N_ROWS;
+    // 2026-12-06 perf candidate (flags; defaults keep the previous behavior):
+    // trimRatio < 1 trims to that share of the cap when the cap is passed, so the
+    // whole-file rewrite happens once per (1 - ratio) * cap of new rows instead of
+    // on every rotation check; rotateBackup false skips the extra full .bak copy
+    // of the log on a trim rewrite.
+    const trimRatio = readTrimRatio(opts.trimRatio ?? process.env.RISUBARD_REQUEST_LOG_TRIM_RATIO);
+    const rotateBackup = readRotateBackup(opts.rotateBackup ?? process.env.RISUBARD_REQUEST_LOG_ROTATE_BACKUP);
     fs.mkdirSync(root, { recursive: true });
     // Body-free request rows with the byte span of each full row in requests.jsonl;
     // bodies are read back from disk only when asked for.
@@ -225,6 +257,16 @@ function createRequestLogs(opts = {}) {
             const count = entries.length - index;
             if (bytes <= maxTotalBytes || count <= minRows) keepFrom = index; else break;
         }
+        if (keepFrom > 0 && trimRatio < 1) {
+            // Over the cap: keep only up to the low-water mark (never fewer than minRows).
+            const lowWater = Math.floor(maxTotalBytes * trimRatio);
+            let kept = 0; keepFrom = entries.length;
+            for (let index = entries.length - 1; index >= 0; index--) {
+                kept += entries[index].row.sizeBytes || 0;
+                const count = entries.length - index;
+                if (kept <= lowWater || count <= minRows) keepFrom = index; else break;
+            }
+        }
         if (keepFrom > 0) {
             // Copy the kept tail of the file as bytes instead of re-serializing rows.
             const start = entries[keepFrom]?.offset ?? fs.statSync(requestsFile).size;
@@ -232,7 +274,7 @@ function createRequestLogs(opts = {}) {
                 const fd = fs.openSync(requestsFile, 'r'); const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
                 try { for (let read, position = start; (read = fs.readSync(fd, buffer, 0, buffer.length, position)) > 0; position += read) write(buffer.subarray(0, read)); }
                 finally { fs.closeSync(fd); }
-            });
+            }, rotateBackup ? {} : { backup: false });
             requests = entries.slice(keepFrom).map(entry => ({ ...entry, offset: entry.offset - start }));
         }
     }

@@ -2,8 +2,9 @@
 
 const path = require('path');
 const fs = require('fs');
-const { atomicWriteFile, atomicWriteJson, readVerifiedJson } = require('./file-store.cjs');
+const { atomicWriteFile, atomicWriteJson, readVerifiedJson, retryWindowsSharing } = require('./file-store.cjs');
 const { resolveDataRoot } = require('./data-root.cjs');
+const { nasDiagnosticDescription, nasDiagnosticMessage } = require('../../shared/play-set/nas-diagnostic.ts');
 
 const MAX_ROWS = 5000;
 const MAX_DESCRIPTION_BYTES = 10 * 1024; // 10KB per entry
@@ -16,19 +17,21 @@ const logFile = path.join(logRoot, 'system.jsonl');
 const stateFile = path.join(logRoot, 'state.json');
 const writeLockFile = path.join(logRoot, '.write.lock');
 const LOCK_WAIT_MS = 5;
-const LOCK_TIMEOUT_MS = 5000;
+// Several processes can queue fsynced writes on a slow Windows disk.
+const LOCK_TIMEOUT_MS = 30000;
 const LOCK_OWNER_GRACE_MS = 100;
-const LOCK_STALE_MS = 30000;
 const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(4));
+let holdingWriteLock = false;
 fs.mkdirSync(logRoot, { recursive: true });
 
 function processIsAlive(pid) {
     if (!Number.isInteger(pid) || pid < 1) return false;
+    if (pid === process.pid) return holdingWriteLock;
     try {
         process.kill(pid, 0);
         return true;
     } catch (error) {
-        return error?.code !== 'ESRCH';
+        return error?.code !== 'ESRCH' && !(process.env.RISUBARD_EMBEDDED_ANDROID === '1' && error?.code === 'EPERM');
     }
 }
 
@@ -38,7 +41,7 @@ function removeStaleWriteLock() {
         const pid = Number.parseInt(fs.readFileSync(writeLockFile, 'utf8'), 10);
         const age = Date.now() - stat.mtimeMs;
         if (!Number.isInteger(pid) && age < LOCK_OWNER_GRACE_MS) return false;
-        if (processIsAlive(pid) && age < LOCK_STALE_MS) return false;
+        if (processIsAlive(pid)) return false;
         fs.unlinkSync(writeLockFile);
         return true;
     } catch (error) {
@@ -51,7 +54,9 @@ function acquireWriteLock() {
     while (Date.now() - startedAt < LOCK_TIMEOUT_MS) {
         try {
             const fd = fs.openSync(writeLockFile, 'wx', 0o600);
-            fs.writeFileSync(fd, String(process.pid), 'utf8');
+            try { fs.writeFileSync(fd, String(process.pid), 'utf8'); }
+            catch (error) { fs.closeSync(fd); throw error; }
+            holdingWriteLock = true;
             return fd;
         } catch (error) {
             const isWindowsLockContention = process.platform === 'win32'
@@ -70,7 +75,8 @@ function withWriteLock(action) {
         return action();
     } finally {
         try { fs.closeSync(fd); } catch {}
-        try { fs.unlinkSync(writeLockFile); } catch {}
+        holdingWriteLock = false;
+        retryWindowsSharing(() => { try { fs.unlinkSync(writeLockFile); } catch (error) { if (error?.code !== 'ENOENT') throw error; } });
     }
 }
 
@@ -122,6 +128,13 @@ function updateFileSignatures() {
 
 function reloadFromDisk() {
     rowsCache = readRowsFromDisk();
+    let removedMissingMediaPaths = false;
+    for (const row of rowsCache) {
+        if (row.source !== 'nas-sync' || !Object.hasOwn(row, 'missingMediaPaths')) continue;
+        delete row.missingMediaPaths;
+        removedMissingMediaPaths = true;
+    }
+    if (removedMissingMediaPaths) rewriteRowsLocked(rowsCache, { backup: false });
     logState = readStateFromDisk();
     updateFileSignatures();
 }
@@ -184,9 +197,9 @@ function appendRowsLocked(rows) {
     updateFileSignatures();
 }
 
-function rewriteRowsLocked(rows) {
+function rewriteRowsLocked(rows, options) {
     rowsCache = rows;
-    atomicWriteFile(logRoot, 'system.jsonl', Buffer.from(rows.map(row => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''), 'utf8'));
+    atomicWriteFile(logRoot, 'system.jsonl', Buffer.from(rows.map(row => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''), 'utf8'), options);
     updateFileSignatures();
 }
 
@@ -232,7 +245,13 @@ const MASK_PATTERNS = [
 
 function maskSensitive(value) {
     if (typeof value !== 'string') return value;
-    let out = value;
+    // Provider keys in URLs may be opaque and query names can be percent-encoded.
+    let out = value.replace(/([?&](?:amp;)?)([^=&#\s"']+)=([^&#\s"']*)/g, (match, prefix, name) => {
+        let key;
+        try { key = decodeURIComponent(name).toLowerCase(); } catch { return match; }
+        return /^(?:key|api[-_]?key|x-goog-api-key|token|access[-_]?token|refresh[-_]?token|auth|authorization|password|secret|signature|x-amz-signature|x-amz-credential|x-amz-security-token)$/.test(key)
+            ? `${prefix}${name}=[REDACTED]` : match;
+    });
     for (const { re, replacement } of MASK_PATTERNS) {
         out = out.replace(re, replacement);
     }
@@ -252,11 +271,17 @@ function insertEntry(entry) {
     const timestamp = typeof entry.timestamp === 'number' ? entry.timestamp : Date.now();
     const level = ['error', 'warning', 'info'].includes(entry.level) ? entry.level : 'info';
     const origin = entry.origin === 'server' ? 'server' : 'client';
-    const message = maskSensitive(String(entry.message ?? '')).slice(0, 1000);
-    const description = entry.description != null
+    const source = entry.source ? String(entry.source).slice(0, 64) : null;
+    const nasDiagnostic = source === 'nas-sync';
+    const message = nasDiagnostic ? nasDiagnosticMessage : maskSensitive(String(entry.message ?? '')).slice(0, 1000);
+    let description = entry.description != null && !nasDiagnostic
         ? truncate(maskSensitive(String(entry.description)), MAX_DESCRIPTION_BYTES)
         : null;
-    const source = entry.source ? String(entry.source).slice(0, 64) : null;
+    if (nasDiagnostic) {
+        // Older clients may still send raw messages. Persist only recognized diagnostic fields.
+        const fields = /^stage=([a-z]+) code=([A-Z_]+)(?: missingFiles=([1-9][0-9]{0,15}))?$/.exec(String(entry.description ?? ''));
+        description = nasDiagnosticDescription(fields?.[1], fields?.[2], Number(fields?.[3]));
+    }
     const count = Number.isInteger(entry.count) && entry.count > 0 ? entry.count : 1;
     const platform = entry.platform ? String(entry.platform).slice(0, 128) : null;
     const clientId = entry.clientId ? String(entry.clientId).slice(0, 64) : null;

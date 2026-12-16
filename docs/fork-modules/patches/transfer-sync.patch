@@ -1,0 +1,252 @@
+diff --git a/src/App.svelte b/src/App.svelte
+index 2c33473..b66b2fc 100644
+--- a/src/App.svelte
++++ b/src/App.svelte
+@@ -2,7 +2,8 @@
+     import { DynamicGUI, settingsOpen, sideBarStore, openPresetList, openModelPresetList, openModelProfileBrowser, openPersonaList, openPersonaManager, personaSelectCallback, openHypaV3PresetList, openThemePresetList, MobileGUI, loadedStore, alertStore, LoadingStatusState, bookmarkListOpen, popupStore, popUpEditorStore, promptAssistantOpen, characterAssistantOpen } from './ts/stores.svelte';
+     import Sidebar from './lib/SideBars/Sidebar.svelte';
+     import { transferBusy, transferStatus, syncBusyOwned, syncApplyRecovery } from './ts/transferState';
+-    import { syncCoordinator } from './ts/nasSyncCoordinator';
++    import { syncCoordinator, coordinatorState } from './ts/nasSyncCoordinator';
++    import NasSyncProgress from './lib/Setting/Pages/NasSyncProgress.svelte';
+     import { DBState } from './ts/stores.svelte';
+     import ChatScreen from './lib/ChatScreens/ChatScreen.svelte';
+     import RisuBardPromptAssistant from './lib/Others/RisuBardPromptAssistant.svelte';
+@@ -343,6 +344,10 @@
+     <Toaster />
+     <RequestStatusToaster />
+ </main>
++    {#if $coordinatorState?.running && !($transferBusy && $syncBusyOwned)}
++        <!-- 0.9.92-ver7: NAS sync progress while a cycle runs: the same in-flow status row style (nothing covered); the armed-apply row below takes over. -->
++        <NasSyncProgress compact />
++    {/if}
+     {#if $transferBusy && $syncBusyOwned}
+         <!-- Automatic NAS sync (armed apply / startup recovery): an in-flow, non-modal status row that reserves its own space — nothing is
+              covered, not the composer, not the keyboard area. `inert` on <main> still protects the write admission for exactly as long as
+diff --git a/src/lib/Others/ChatList.svelte b/src/lib/Others/ChatList.svelte
+index c88e01d..f45c042 100644
+--- a/src/lib/Others/ChatList.svelte
++++ b/src/lib/Others/ChatList.svelte
+@@ -5,6 +5,7 @@
+     import { DBState } from 'src/ts/stores.svelte';
+     import { newChatModelDefaults } from 'src/ts/storage/database.svelte';
+     import { createUniqueDisplayName } from 'src/ts/displayName';
++    import { chatDeviceLabels, chatDisplayName, newChatName, refreshChatDeviceLabels } from 'src/ts/transfer-sync/chatDeviceLabel';
+     import { ReloadGUIPointer, selectedCharID } from "../../ts/stores.svelte";
+     import { DownloadIcon, SquarePenIcon, HardDriveUploadIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
+     import { exportChat, importChat } from "../../ts/characters";
+@@ -14,6 +15,7 @@
+     import { v4 } from "uuid";
+ 
+     let editMode = $state(false)
++    void refreshChatDeviceLabels() // RisuBard (transfer-sync): device marks for this list
+     /** @type {{close?: any}} */
+     let { close = () => {} } = $props();
+ 
+@@ -45,7 +47,7 @@
+                 {#if editMode}
+                     <TextInput bind:value={DBState.db.characters[$selectedCharID].chats[i].name} onchange={() => commitChatName(i)} padding={false}/>
+                 {:else}
+-                    <span>{chat.name}</span>
++                    <span>{chatDisplayName(chat, $chatDeviceLabels)}</span>
+                 {/if}
+                 <div class="grow flex justify-end">
+                     <div class="text-textcolor2 hover:text-primary mr-2 cursor-pointer" role="button" tabindex="0" onclick={async (e) => {
+@@ -85,7 +87,7 @@
+                 const len = character.chats.length
+                 let chats = character.chats
+                 const newChat = {
+-                    message:[], note:'', name:createUniqueDisplayName(`New Chat ${len + 1}`, chats), localLore:[], fmIndex: -1, id: v4(),
++                    message:[], note:'', name:createUniqueDisplayName(newChatName(len), chats), localLore:[], fmIndex: -1, id: v4(),
+                     ...newChatModelDefaults(character, currentChat)
+                 }
+                 chats.unshift(newChat)
+diff --git a/src/lib/SideBars/SideChatList.svelte b/src/lib/SideBars/SideChatList.svelte
+index 01c6b4c..0f03d76 100644
+--- a/src/lib/SideBars/SideChatList.svelte
++++ b/src/lib/SideBars/SideChatList.svelte
+@@ -30,6 +30,7 @@
+     import { completeMemoryWikiFork, forkMemoryWiki } from "src/ts/risubard/memoryWikiFork";
+     import { mergeCharacterChats } from "src/ts/risubard/chatMerge";
+     import { createUniqueDisplayName } from 'src/ts/displayName';
++    import { chatDeviceLabels, chatDisplayName, newChatName, refreshChatDeviceLabels } from 'src/ts/transfer-sync/chatDeviceLabel';
+     import { doingChat, isAnyGenerating } from "src/ts/process/generationState";
+     import { isWikiGenerating } from "src/ts/risubard/wikiGenerationState";
+     import ChatMergeDialog from "./ChatMergeDialog.svelte";
+@@ -47,6 +48,11 @@
+     }
+ 
+     let { chara = $bindable() }: Props = $props();
++    // RisuBard (transfer-sync): device marks for this list, read again when the character or its number of chats changes (sync adds copies).
++    $effect(() => {
++        void chara?.chaId; void chara?.chats?.length
++        untrack(() => { void refreshChatDeviceLabels() })
++    })
+     let editMode = $state(false)
+ 
+     // Safety net: chats whose folderId references a deleted folder would
+@@ -106,7 +112,7 @@
+         const newChat = {
+             message: [] as any[],
+             note: '',
+-            name: createUniqueDisplayName(`New Chat ${chara.chats.length + 1}`, chara.chats),
++            name: createUniqueDisplayName(newChatName(chara.chats.length), chara.chats),
+             localLore: [] as any[],
+             fmIndex: -1,
+             id: v4(),
+@@ -617,7 +623,7 @@
+                                 changeChatTo(chatIdx)
+                             }
+                         }} class="flex min-w-0 grow items-center text-textcolor border-solid border-0 border-darkborderc p-2 pl-1 cursor-pointer rounded-md">
+-                            <span class="truncate">{chat.name}</span>
++                            <span class="truncate">{chatDisplayName(chat, $chatDeviceLabels)}</span>
+                         </button>
+                     </div>
+                     {/each}
+@@ -637,7 +643,7 @@
+                     }
+                 }}
+                 class="flex min-w-0 grow items-center text-textcolor border-solid border-0 border-darkborderc p-2 pl-1 cursor-pointer rounded-md">
+-                    <span class="truncate">{chat.name}</span>
++                    <span class="truncate">{chatDisplayName(chat, $chatDeviceLabels)}</span>
+                 </button>
+             </div>
+             {/if}
+diff --git a/src/ts/importSession.ts b/src/ts/importSession.ts
+index 713480a..f0c548e 100644
+--- a/src/ts/importSession.ts
++++ b/src/ts/importSession.ts
+@@ -14,6 +14,8 @@ export const importSession = writable<{ phase: 'idle' | 'installing' | 'rolling-
+ let active: ImportTransaction | undefined
+ // Lets the cancel button stop waiting for a slow install flush.
+ let installFlush: AbortController | undefined
++// fork 0.9.92-ver6: an asset write waiting behind the NAS sync gate (nodeStorage setItems) stops resending when the import is cancelled.
++let writeAbort: AbortController | undefined
+ let reloadForReset = false
+ 
+ async function removeOwners(owners: ImportOwner[]) {
+@@ -34,7 +36,10 @@ async function removeOwners(owners: ImportOwner[]) {
+ 
+ function dependencies(retainAssets = false) {
+     return {
+-        write: (entries: Parameters<ImportTransaction['write']>[0]) => forageStorage.setItems(entries),
++        write: (entries: Parameters<ImportTransaction['write']>[0]) => {
++            const real: any = forageStorage.realStorage
++            return typeof real?.setItems === 'function' ? real.setItems(entries, writeAbort?.signal) : forageStorage.setItems(entries)
++        },
+         journal: (record: ImportJournal | null) => {
+             if (reloadForReset) return
+             if (record) localStorage.setItem(JOURNAL_KEY, JSON.stringify(record))
+@@ -63,6 +68,7 @@ export function requestImportReset() {
+     if (record) localStorage.setItem(RESET_KEY, record.id)
+     reloadForReset = true
+     active?.cancel()
++    writeAbort?.abort(new ImportCancelled())
+     location.reload()
+ }
+ 
+@@ -78,6 +84,7 @@ export function dismissImportRecovery() {
+ 
+ export function cancelImport() {
+     active?.cancel()
++    writeAbort?.abort(new ImportCancelled())
+     installFlush?.abort(new ImportCancelled())
+     importSession.set({ phase: 'rolling-back' })
+     alertWait(language.importInstall.rollbackMessage)
+@@ -121,6 +128,7 @@ export async function runImport<T>(work: (transaction: ImportTransaction) => Pro
+     startImportProgress()
+     alertWait(language.importInstall.preparing)
+     // Claim the session before any async operation so two file imports cannot overlap.
++    writeAbort = new AbortController()
+     active = new ImportTransaction(new Set(), dependencies())
+     let transaction = active
+     let stopWatching: (() => void) | undefined
+@@ -166,6 +174,7 @@ export async function runImport<T>(work: (transaction: ImportTransaction) => Pro
+         throw error
+     } finally {
+         installFlush = undefined
++        writeAbort = undefined
+         stopWatching?.()
+         stopImportProgress()
+     }
+diff --git a/src/ts/process/index.svelte.ts b/src/ts/process/index.svelte.ts
+index d8b1110..26f9ff6 100644
+--- a/src/ts/process/index.svelte.ts
++++ b/src/ts/process/index.svelte.ts
+@@ -50,6 +50,7 @@ import {
+ import { projectActiveNarrativeSources } from "../risubard/sourceProjection";
+ import {
+     createNarrativeSourcesPrompt,
++    deduplicateNarrativeEvidenceRules,
+     isNarrativeContextOptedIn,
+     loadNarrativeInquiry,
+     mergeNarrativeContextWithStaticPrompt,
+@@ -1840,9 +1841,8 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+                         performance.now() - inquiryStartedAt
+                 }
+             }
+-            // Cache-friendly mode keeps the slow-changing baseline in the
+-            // description slot and moves per-turn sources next to the latest
+-            // user message, after the stable prompt prefix.
++            // Cache-friendly mode keeps original character/lore text; its
++            // baseline is a lossy summary of the same text, not extra memory.
+             const currentPrompt = narrativeContext.sourceChanged
+                 ? null
+                 : createNarrativeSourcesPrompt(
+@@ -1851,10 +1851,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+                     undefined,
+                     requiredWikiSources.length ? '' : responseWikiPromptGuide
+                 )
+-            const baselinePrompt = cacheFriendlyContext
+-                && !narrativeContext.sourceChanged
+-                ? createNarrativeSourcesPrompt([], narrativeContext.baseline ?? '')
+-                : null
++            const baselinePrompt = null
+             if (currentPrompt || baselinePrompt) {
+                 narrativeContextObservation.mode = 'current'
+                 narrativeContextObservation.reason =
+@@ -1906,9 +1903,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+                     cacheFriendlyNarrativeMessage = currentContextMessage
+                 }
+                 const staticContextMessage: OpenAIChat | null = cacheFriendlyContext
+-                    ? baselinePrompt
+-                        ? { role: 'system', content: baselinePrompt, requestStatusSources: baselineStatusSources }
+-                        : null
++                    ? null
+                     : currentContextMessage
+                 if (staticContextMessage) {
+                 const mergedContext = mergeNarrativeContextWithStaticPrompt({
+@@ -2051,11 +2046,12 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+     //await tokenize currernt
+     let currentTokens = maxResponseTokens
+     const requiredWikiMessage = createRequiredWikiMessage(requiredWikiSources, responseWikiPromptGuide)
+-    if (requiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(requiredWikiMessage)
+-    if (cacheFriendlyNarrativeMessage) currentTokens += await tokenizer.tokenizeChat(cacheFriendlyNarrativeMessage)
+     const cacheFriendlyWikiMessages = cacheFriendlyContext
+-        ? [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)
++        ? deduplicateNarrativeEvidenceRules([requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null))
+         : []
++    for (const message of cacheFriendlyContext ? cacheFriendlyWikiMessages : [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)) {
++        currentTokens += await tokenizer.tokenizeChat(message)
++    }
+     let supaMemoryCardUsed = false
+     
+     //for unexpected error
+@@ -2912,7 +2908,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+         }, 'instruction'))
+     }
+ 
+-    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated)
++    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated, undefined, target)
+     for(const message of formated) syncRequestStatusSource(message)
+ 
+     // Inject after preset/script assembly, before the model's token check. This
+@@ -2933,7 +2929,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
+     narrativeContextObservation.inquiryDurationMs += requiredWikiDurationMs
+ 
+     if(requestSettings.promptInfoInsideChat && requestSettings.promptTextInfoInsideChat){
+-        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore)
++        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore, undefined, target)
+         if (cacheFriendlyWikiMessages.length) {
+             promptBodyformatedForChatStore = insertBeforeLatestUserMessage(promptBodyformatedForChatStore, cacheFriendlyWikiMessages)
+         }
