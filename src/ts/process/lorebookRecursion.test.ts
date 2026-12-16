@@ -62,6 +62,25 @@ function lore(comment: string, key: string, content: string) {
 }
 
 describe('Grimoire live prompt retrieval', () => {
+    it.each([
+        { key: 'needle', useRegex: false, messages: ['needle', 'middle', 'last'], depth: 4 },
+        { key: '/needle/i', useRegex: true, messages: ['unrelated', 'NEEDLE'], depth: 2 },
+        { key: '/needle/', useRegex: true, messages: ['unrelated', 'needle'], depth: 2 },
+        { key: '/a\\/b/u', useRegex: true, messages: ['unrelated', 'a/b'], depth: 2 },
+    ])('preserves USB search behavior: $key, depth $depth', async ({ key, useRegex, messages, depth }) => {
+        mockModuleSources.length = 0
+        const entry = { ...lore('portable search', key, 'MATCHED FACT'), useRegex }
+        const character = { chaId: 'search', name: 'Search', chatPage: 0, globalLore: [entry],
+            chats: [{ id: 'chat', localLore: [], message: messages.map(data => ({ role: 'user', data })) }] }
+        mockDBState.db = { username: 'user', loreBookDepth: depth, loreBookToken: 8000, characters: [character] }
+        const result = await loadLoreBookV3Prompt()
+        expect(result.actives.map(value => value.prompt)).toContain('MATCHED FACT')
+        expect(entry.key).toBe(key)
+        const repeated = await loadLoreBookV3Prompt()
+        expect(repeated.actives.map(value => value.prompt)).toContain('MATCHED FACT')
+        expect(entry.key).toBe(key)
+    })
+
     it('keeps A history and local lore while B is selected during prompt retrieval', async () => {
         mockModuleSources.length = 0
         const a = { id: 'a', localLore: [lore('A lore', 'A keyword', 'A FACT')], message: [{ role: 'user', data: 'A keyword' }] }
@@ -1084,4 +1103,44 @@ describe('lorebook regex keys and activation flags', () => {
         expect(chat.scriptstate['$__internal_ka_keeper']).toBe('true')
         expect(chat.scriptstate['$__internal_ka_plain']).toBeUndefined()
     })
+})
+
+
+describe('lorebook scan message cache', () => {
+    it('folds a shared search window once for nonmatching entries and keeps output bytes', async () => {
+        mockModuleSources.length = 0
+        const entries = Array.from({ length: 80 }, (_, i) => lore(`unused ${i}`, `missing-${i}`, 'unused'))
+        const character = { chaId: 'cache', name: 'Bot', chatPage: 0, globalLore: entries,
+            chats: [{ id: 'chat', localLore: [], message: [{ role: 'user', data: 'HELLO {{comment:hidden}} world' }] }] }
+        mockDBState.db = { username: 'USER', loreBookDepth: 3, loreBookToken: 8000, characters: [character] }
+        const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase')
+        try {
+            const result = await loadLoreBookV3Prompt()
+            expect(result.actives).toEqual([])
+            const historyCalls = lower.mock.contexts.filter(value => String(value).includes('HELLO {{comment:hidden}} world'))
+            // The user message and first-message window are folded once, not once per entry.
+            expect(historyCalls.length).toBeLessThanOrEqual(4)
+        } finally { lower.mockRestore() }
+    })
+})
+
+
+it('refreshes cached match bytes after tokenization yields to character or message edits', async () => {
+    mockModuleSources.length = 0
+    const entries = [lore('prime', 'before', 'PRIME'), lore('updated', 'after', 'UPDATED')]
+    const character = { chaId: 'cache', name: 'Bot', chatPage: 0, globalLore: entries,
+        chats: [{ id: 'chat', localLore: [], message: [{ role: 'user', data: 'BEFORE' }] }] }
+    mockDBState.db = { username: 'OLD', loreBookDepth: 1, loreBookToken: 8000, characters: [character] }
+    const { tokenize } = await import('../tokenizer')
+    vi.mocked(tokenize).mockImplementationOnce(async () => {
+        mockDBState.db.username = 'NEW'
+        character.chats[0].message[0].data = 'AFTER'
+        return 1 as any
+    })
+    const result = await loadLoreBookV3Prompt()
+    expect(JSON.stringify(result.matchLog)).toBe(JSON.stringify([
+        { prompt: '\x01{{old}}:before\x01', source: 'message 0 by user', activated: 'before' },
+        { prompt: '\x01{{new}}:after\x01', source: 'message 0 by user', activated: 'after' },
+    ]))
+    expect(result.actives.map(value => value.prompt).sort()).toEqual(['PRIME', 'UPDATED'])
 })

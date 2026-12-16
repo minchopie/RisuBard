@@ -51,6 +51,7 @@
     import { mergeTriggerChat } from './triggerResultMerge'
     import { getChatVar } from 'src/ts/parser/chatVar.svelte'
     import { Popover } from 'bits-ui'
+    import { isMobile } from 'src/ts/platform'
 
     let viewportWidth = $state(window.innerWidth)
     let inlineMessageActions = $derived(viewportWidth >= 640 || DBState.db.mobileMessageActionsInline === true)
@@ -75,6 +76,8 @@
         role?: string;
         turnNumber?: number;
         totalLength?: number;
+        onInitialRenderSettled?: () => void;
+        isStreamingDisplay?: boolean;
         onReroll?: () => void;
         onNextSwipe?: () => void;
         unReroll?: () => void;
@@ -108,6 +111,8 @@
         role = null,
         turnNumber,
         totalLength = 0,
+        onInitialRenderSettled,
+        isStreamingDisplay = false,
         onReroll = () => {},
         onNextSwipe = () => {},
         unReroll = () => {},
@@ -145,13 +150,17 @@
         isOptimizedStreamingMessage: boolean
         streamingOptimizationMode: StreamingDisplayOptimizationMode
         rawStreamingText: string
+        totalLength?: number
+        isStreamingDisplay?: boolean
         messageGenerationInfo?: MessageGenerationInfo
         memoryConfirmed?: boolean
         canonicalReceipt?: CanonicalTurnReceipt
     }){
+        isStreamingDisplay = state.isStreamingDisplay ?? false
         isOptimizedStreamingMessage = state.isOptimizedStreamingMessage
         streamingOptimizationMode = state.streamingOptimizationMode
         rawStreamingText = state.rawStreamingText
+        totalLength = state.totalLength ?? totalLength
         if (!editMode) message = state.rawStreamingText
         messageGenerationInfo = state.messageGenerationInfo ?? null
         memoryConfirmed = state.memoryConfirmed ?? false
@@ -343,6 +352,24 @@
     let blankMessage = $derived((message === '{{none}}' || message === '{{blank}}' || message === '') && idx === -1 && !altGreeting || isComment)
     let displayMessage = $derived(isOptimizedStreamingMessage ? rawStreamingText : message)
     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === 'strong')
+
+    // A GUI reload can also reset a message pointer. Keep both parts of the redraw key.
+    let chatReloadPointer = $derived(`${$ReloadGUIPointer}:${$ReloadChatPointer[idx] ?? 0}`)
+    let isLastMessage = $derived(idx >= 0 && idx === totalLength - 1)
+
+    function settleBodyRender() {
+        onInitialRenderSettled?.()
+        onInitialRenderSettled = undefined
+    }
+
+    // 1.0.2 reparses ChatBody in place on reloadKey (no {#key} remount), so no body snapshot is held across a redraw;
+    // the states that never render HTML still settle the initial render here.
+    $effect.pre(() => {
+        if (editMode || editTranslationMode || blankMessage || renderRawStreaming) settleBodyRender()
+        else if (bodyRoot && (translated || retranslate) && DBState.db.showTranslationLoading) settleBodyRender()
+    })
+
+    onDestroy(settleBodyRender)
 
     function updateDisplayedMessage(){
         if(renderRawStreaming){
@@ -733,10 +760,6 @@
             {language.noMessage}
         </div>
     {:else}
-        {@const chatReloadPointer = `${$ReloadGUIPointer}:${$ReloadChatPointer[idx] ?? 0}`}
-        {@const totalLengthPointer = (idx > totalLength - 6) ? totalLength : 0}
-        <!-- chatReloadPointer is not a sum: a GUI reload resets every message pointer, so GUI+1 with pointer 1→0 kept the same key and skipped the redraw. -->
-
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span class="text chat-width chattext prose minw-0"
@@ -762,7 +785,7 @@
                 {msgDisplay}
                 {name}
                 {bodyRoot}
-                reloadKey={`${totalLengthPointer}|${chatReloadPointer}`}
+                reloadKey={chatReloadPointer}
                 onRemoveInlay={!readOnly && idx >= 0 && !editMode && !translated && !isOptimizedStreamingMessage && !DBState.db.characters[selIdState.selId]?.chats[DBState.db.characters[selIdState.selId].chatPage]?.isStreaming ? removeInlayImage : undefined}
                 modelShortName={
                     messageGenerationInfo ? getModelInfo(messageGenerationInfo?.model).shortName : ''
@@ -772,7 +795,10 @@
                 bind:translating={translating}
                 bind:retranslate={retranslate}
                 {renderRawStreaming}
-                {rawStreamingText} />
+                {isStreamingDisplay}
+                {isLastMessage}
+                {rawStreamingText}
+                onRenderSettled={settleBodyRender} />
             {#if idx >= 0 && !readOnly && !editMode && !isOptimizedStreamingMessage && partialEditEnabled && (DBState.db.enableBlockPartialEdit || DBState.db.enableDragPartialEdit)}
                 <PartialEditController
                     messageData={message}
@@ -1777,13 +1803,13 @@
      onpointerdowncapture={buttonTriggerActivation.pointerdown}
      onclickcapture={buttonTriggerActivation.click}
      onsubmitcapture={handleFormTriggerWithin}>
-    <div class="text-textcolor grow max-w-full sm:px-4 py-4">
+    <div class="text-textcolor grow max-w-full {isMobile ? '' : 'sm:px-4'} py-4">
         {#if !blankMessage}
             {@const nodeOnlyWidthClass =
-                DBState.db.nodeOnlyStandardChatWidth === 'full' ? 'max-w-full' :
+                isMobile || DBState.db.nodeOnlyStandardChatWidth === 'full' ? 'max-w-full' :
                 DBState.db.nodeOnlyStandardChatWidth === 'wide' ? 'max-w-6xl' :
                 'max-w-3xl'}
-            <div data-skin-part="message-card" class="flex flex-col w-full min-w-0 {nodeOnlyWidthClass} mx-auto py-6 px-4 sm:px-8 bg-bgcolor sm:rounded-lg">
+            <div data-skin-part="message-card" class="flex flex-col w-full min-w-0 {nodeOnlyWidthClass} mx-auto py-6 px-4 {isMobile ? '' : 'sm:px-8'} bg-bgcolor sm:rounded-lg">
                 <!-- Header: icon + name -->
                 <div class="flex items-center gap-3 mb-4">
                     {@render senderIcon({rounded: DBState.db.roundIcons})}

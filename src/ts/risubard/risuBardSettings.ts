@@ -324,8 +324,10 @@ const RISUBARD_FACT_DENSE_STYLE = 'One short sentence per fact; no atmosphere, e
 export function normalizeRisuBardCanonicalWritingStyle(
     value: unknown
 ): RisuBardCanonicalWritingStyle {
-    // Standard and ultra-concise were merged into the single built-in style.
-    return value === 'custom' ? value : RISUBARD_CANONICAL_WRITING_STYLE_DEFAULT
+    // Personal fork: a saved standard or ultra-concise choice stays as saved; only invalid values take the default.
+    return value === 'standard' || value === 'concise' || value === 'ultra-concise' || value === 'custom'
+        ? value
+        : RISUBARD_CANONICAL_WRITING_STYLE_DEFAULT
 }
 
 export function normalizeRisuBardCanonicalCustomStyle(value: unknown): string {
@@ -340,9 +342,14 @@ function resolveRisuBardWritingStyleInstruction(
 ): string {
     const normalizedStyle = normalizeRisuBardCanonicalWritingStyle(style)
     const normalizedCustom = normalizeRisuBardCanonicalCustomStyle(customStyle)
-    return normalizedStyle === 'custom' && normalizedCustom.length > 0
-        ? `User style preference: ${normalizedCustom}`
-        : RISUBARD_FACT_DENSE_STYLE
+    // The two legacy styles keep their earlier instruction; concise (the default) uses the current built-in style.
+    return normalizedStyle === 'standard'
+        ? 'Use natural, complete short sentences without unnecessary embellishment or repetition.'
+        : normalizedStyle === 'ultra-concise'
+            ? 'Use telegraphic sentences and stable field labels, one atomic fact per line. Explicitly preserve subjects, objects, negation, time and character knowledge boundaries. Do not invent abbreviations.'
+            : normalizedStyle === 'custom' && normalizedCustom.length > 0
+                ? `User style preference: ${normalizedCustom}`
+                : RISUBARD_FACT_DENSE_STYLE
 }
 
 export function normalizeRisuBardInquiryTimeoutMs(value: unknown): number {

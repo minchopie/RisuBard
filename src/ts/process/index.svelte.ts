@@ -1,5 +1,6 @@
 import { captureGenerationTarget, createGenerationScope, type GenerationTarget } from "./generationTarget";
 import { emitGenerationOutputStart } from "./generationEvents";
+import { transferBusy, syncSaveHold } from '../transferState';
 import { isOocAssistantTurn, isOocToggleActive } from '../risubard/oocTurns'
 import { captureChatContext } from '../risubard/chatContextCapture'
 import { selectAnalysisLoreReference } from '../risubard/analysisLoreReference'
@@ -16,7 +17,9 @@ import { countStoryReplies, shouldKeepLatestReply } from "../risubard/historyBud
 import { parseChatML } from "../parser/chatML";
 import { loadLoreBookV3Prompt } from "./lorebook.svelte";
 import { selectFirstMessageSource } from "./firstMessage";
-import { isStableAlwaysActiveLore, resolveStableLoreIndex } from "./lorebookStablePrefix";
+import { isStableAlwaysActiveLore, isArgonStableLore, isArgonStableHeader, canPrependArgonLore, resolveStableLoreIndex, argonBoundPresetId, isArgonSettingTierLore, isArgonSettingTierEnabled, chooseArgonStableLore } from "./lorebookStablePrefix";
+import { committedStickyRecord, planStickyReset, stickyBranchMatches, stickyBranchMatchesOrReroll, stickyEnabled, stickyHash, stickyPinTurns, stickyTurns, type StickyItem, type StickyPlan, type StickyRecord } from './lorebookStickyReset';
+import { planWikiStaticHeader, wikiStaticHeaderEnabled } from '../risubard/wikiStaticHeader';
 import { findCharacterbyId, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand, sleep } from "../util";
 import { requestChatData } from "./request/request";
 import { getPartialPresetStreamText } from './request/presetStreamPump';
@@ -34,6 +37,7 @@ import { getGenerationModelString } from "./models/modelString";
 import { runInlayScreen } from "./inlayScreen";
 import { runImageEmbedding } from "./transformers";
 import { runLuaEditTrigger } from "./scriptings";
+import "../sendTiming";
 import { pluginV2 } from "../plugins/plugins.svelte";
 import { dispatchCommittedChatOutput } from "../plugins/pluginChatOutput";
 import { getModelInfo, LLMFlags } from "../model/modellist";
@@ -43,6 +47,7 @@ import { forageStorage, readImage, refreshLiveFiles } from "../globalApi.svelte"
 import { chatGenKey, chatProcessStage, endGeneration, isChatGenerating, setGenerationStage, startGeneration } from "./generationState";
 import { waitForSendSync } from './sendPreparation';
 import { syncSelectedSwipeGenerationInfo } from '../chatSwipeGenerationInfo';
+import { preSendSync } from '../nasSyncCoordinator';
 import {
     buildBoundedNarrativeInquiryFallback,
     createStoredResponseMemoryAnalysis,
@@ -57,10 +62,12 @@ import { groupNarrativeBacklog, NARRATIVE_BACKLOG_TURNS_PER_RUN, narrativeAnalys
 import { parseWikiGapPrompt, summarizeWikiAnalysisGap, wikiBacklogInterrupted, wikiBacklogMessages, type WikiGapPrompt } from '../risubard/wikiBacklog';
 import {
     createNarrativeSourcesPrompt,
+    deduplicateNarrativeEvidenceRules,
     isNarrativeContextOptedIn,
     loadNarrativeInquiry,
     mergeNarrativeContextWithStaticPrompt,
     insertBeforeLatestUserMessage,
+    createNarrativeStaticHeader,
     ensureNarrativeSessionChatId,
     normalizeNarrativeWorkingMessageLimit,
     selectPromptedNarrativeSources,
@@ -2049,6 +2056,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     target?: GenerationTarget
     requestSettings?: Database
 } = {}):Promise<boolean> {
+    if (get(transferBusy) || get(syncSaveHold)) return false
     const requestSettings = arg.requestSettings ?? { ...DBState.db }
     const target = arg.target ?? captureGenerationTarget(DBState.db.characters[get(selectedCharID)])
     const generationScope = createGenerationScope(() => DBState.db.characters, target)
@@ -2067,12 +2075,16 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     const processGenerationScriptFull = (char: Parameters<typeof processScriptFull>[0], text: string, mode: Parameters<typeof processScriptFull>[2], index = -1, conditions: Parameters<typeof processScriptFull>[4] = {}) =>
         processScriptFull(char, text, mode, index, conditions, target, requestSettings)
 
+    globalThis.__risubardSendTiming?.mark('live-file sync (server)')
     // Selection may have changed during synchronization; continue in the captured chat.
     if (generationScope.chat.risuBardWikiReboot) return false
 
     chatProcessStage.set(0)
     const abortSignal = arg.signal ?? (new AbortController()).signal
-    
+    // NAS sync never delays a send: `preSendSync` only refuses while an apply is left unresolved (hold kept); publish/pull run in the
+    // background after the save settles. The local send preparation above keeps its own unlimited, cancel-only wait.
+    if (!await preSendSync(abortSignal)) { if (!abortSignal.aborted) notifyError(language.chatSendPreparationFailed + ': NAS 동기화 적용이 끝나지 않았어요.'); return false }
+
     // NOTE: `throwError()` can be called before these are populated (e.g. HypaV3 early validation errors).
     // Keep them declared up-front to avoid TDZ ReferenceErrors in production builds.
     let currentChar:character
@@ -2179,6 +2191,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
             return false
         }
     }
+    if (get(transferBusy) || get(syncSaveHold)) return false
     const generationId = v4()
     startGeneration(genKey, generationId)
     if(chatProcessIndex === -1 && requestSettings.presetChain){
@@ -2459,6 +2472,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
             ? await renderFirstMessage(selectedFirstMessage)
             : undefined,
     })
+    globalThis.__risubardSendTiming?.mark('lorebook')
     let wikiInquiryAttempted = false
     let wikiInquiryError: WikiInquiryFailure | undefined
     let wikiSemanticSkip: WikiSemanticSkip | undefined
@@ -2509,6 +2523,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
             return false
         }
     }
+    globalThis.__risubardSendTiming?.mark('required wiki (server)')
     const narrativeContextObservation: {
         mode: 'disabled' | 'legacy' | 'current'
         promptMode: 'disabled' | 'v2-current' | 'bounded-v1-fallback'
@@ -2585,6 +2600,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                     const embedded = await wikiEmbeddingRuntime.search(currentInput, retrievalRecentContext,
                         inquirySettings.risuBardInquiryTimeoutMs)
                     wikiSemanticSkip = embedded.skipped
+                    globalThis.__risubardSendTiming?.mark('embedding search')
                     // Refresh does not delay this response; inquiry verifies old ranges against live hashes.
                     wikiEmbeddingRuntime.refresh()
                     const historicalOptions = {
@@ -2598,6 +2614,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                         await searchHistoricalSourceEmbeddings(currentInput, retrievalRecentContext, currentChat.message, historicalOptions),
                         inquirySettings.risuBardHistoricalSourceMatchLimit,
                     )
+                    globalThis.__risubardSendTiming?.mark('historical source embeddings')
                     const inquiryTimeline = buildInquiryTimeline(
                         currentChat.message,
                         normalizeNarrativeWorkingMessageLimit(inquirySettings.risuBardResponseMessageCount),
@@ -2647,6 +2664,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                         ...(semanticMatches ? { semanticMatches } : {}),
                     })
                     let inquiry = await loadInquiry(embedded.matches)
+                    globalThis.__risubardSendTiming?.mark('wiki inquiry (server)')
                     if (inquirySettings.risuBardSourceRerank) {
                         // A model reads the candidate originals against the question; any failure keeps the scored choice.
                         try {
@@ -2850,19 +2868,49 @@ export async function sendChat(chatProcessIndex = -1,arg:{
 
     // Experimental: always-active lore goes in front of the chat history so it
     // stays inside the cacheable prefix (see lorebookStablePrefix.ts).
-    const stableLoreIndex = requestSettings.loreAlwaysActiveBeforeChat
-        ? resolveStableLoreIndex(promptTemplate)
-        : -1
+    const argonStableLoreBeforeHistory = requestSettings.promptSettings?.argonStableLoreBeforeHistory === true
+    const capturedLorePreset = requestSettings.botPresets?.[requestSettings.botPresetsId]
+    const stableLoreIndex = argonStableLoreBeforeHistory
+        ? resolveStableLoreIndex(promptTemplate, {
+            capturedPresetId: capturedLorePreset?.id,
+            boundPresetId: argonBoundPresetId(generationScope.chat.bindedBotPreset, capturedLorePreset?.id),
+            storedPresetEnabled: capturedLorePreset?.promptSettings?.argonStableLoreBeforeHistory === true,
+        })
+        : requestSettings.loreAlwaysActiveBeforeChat
+            ? resolveStableLoreIndex(promptTemplate)
+            : -1
+    // Stage A: a second opt-in tier; the request preset and its stored mirror must both enable it.
+    const argonStableLoreSettingTier = argonStableLoreBeforeHistory
+        && isArgonSettingTierEnabled(requestSettings.promptSettings, capturedLorePreset?.promptSettings, stableLoreIndex)
+    const argonStickyLoreAtResetTurn = stickyEnabled(
+        requestSettings.promptSettings, capturedLorePreset?.promptSettings, stableLoreIndex)
     const stableLorePrompts: OpenAIChat[] = []
+    const settingTierLorePrompts: OpenAIChat[] = []
+    const originalLorePrompts: OpenAIChat[] = []
 
     for(const lorebook of normalActives){
-        const target = stableLoreIndex >= 0 && isStableAlwaysActiveLore(lorebook)
-            ? stableLorePrompts
-            : unformated.lorebook
-        target.push(setRequestStatusSource({
+        const prompt = setRequestStatusSource({
             role: lorebook.role,
             content: parseGenerationText(resolvePosition(lorebook.prompt), {chara: currentChar})
-        }, lorebook.requestStatusKind, lorebook.source))
+        }, lorebook.requestStatusKind, lorebook.source)
+        originalLorePrompts.push(prompt)
+        const stable = stableLoreIndex >= 0 && (argonStableLoreBeforeHistory
+            ? isArgonStableLore(lorebook, `character:${currentChar.chaId}`)
+            : isStableAlwaysActiveLore(lorebook))
+        if (!stable && argonStableLoreSettingTier && isArgonSettingTierLore(lorebook, `character:${currentChar.chaId}`)) {
+            settingTierLorePrompts.push(prompt)
+        }
+        ;(stable ? stableLorePrompts : unformated.lorebook).push(prompt)
+    }
+    if (argonStableLoreBeforeHistory && settingTierLorePrompts.length) {
+        // Layered fallback: tier 0 + tier 1, else tier 0 only (ver7), else the original lore block.
+        const chosen = chooseArgonStableLore(originalLorePrompts, stableLorePrompts, settingTierLorePrompts)
+        const moved = new Set(chosen)
+        stableLorePrompts.splice(0, stableLorePrompts.length, ...chosen)
+        unformated.lorebook = chosen.length ? originalLorePrompts.filter(p => !moved.has(p)) : originalLorePrompts
+    } else if (argonStableLoreBeforeHistory && !canPrependArgonLore(originalLorePrompts, stableLorePrompts)) {
+        stableLorePrompts.length = 0
+        unformated.lorebook = originalLorePrompts
     }
 
     const descActives = lorepmt.actives.filter(v => {
@@ -2942,11 +2990,12 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     let currentTokens = maxResponseTokens
     let keptReplyOverflowTokens = 0
     const requiredWikiMessage = createRequiredWikiMessage(requiredWikiSources, responseWikiPromptGuide)
-    if (requiredWikiMessage) currentTokens += await tokenizer.tokenizeChat(requiredWikiMessage)
-    if (cacheFriendlyNarrativeMessage) currentTokens += await tokenizer.tokenizeChat(cacheFriendlyNarrativeMessage)
     const cacheFriendlyWikiMessages = cacheFriendlyContext
-        ? [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)
+        ? deduplicateNarrativeEvidenceRules([requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null))
         : []
+    for (const message of cacheFriendlyContext ? cacheFriendlyWikiMessages : [requiredWikiMessage, cacheFriendlyNarrativeMessage].filter((message) => message !== null)) {
+        currentTokens += await tokenizer.tokenizeChat(message)
+    }
     let supaMemoryCardUsed = false
     
     //for unexpected error
@@ -3224,7 +3273,9 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     }
     console.log('Prepared messages for token calculation:', ms)
 
+    globalThis.__risubardSendTiming?.mark('prompt blocks + history tokenized')
     const triggerResult = await runTrigger(currentChar, 'start', {chat: currentChat})
+    globalThis.__risubardSendTiming?.mark('start trigger (clone + Lua onStart)')
     if(triggerResult){
         renderedFirstMessageCache = undefined
         currentChat = triggerResult.chat
@@ -3424,6 +3475,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     // compatibility data and must not activate another summarizer here.
     {
         stageTimings.stage1Duration = Date.now() - stageTimings.stage1Start
+        globalThis.__risubardSendTiming?.mark('stage1 end')
         const selectedReplyCount = countStoryReplies(chats)
         while(currentTokens > maxContextTokens){
             // The latest reply is usually not in BardWiki yet; without it the
@@ -3586,7 +3638,8 @@ export async function sendChat(chatProcessIndex = -1,arg:{
 
         let templateCardIndex = -1
         for(const card of template){
-            if(++templateCardIndex === stableLoreIndex){
+            ++templateCardIndex
+            if(!argonStableLoreBeforeHistory && templateCardIndex === stableLoreIndex){
                 pushPrompts(stableLorePrompts, { kind: 'lorebook' })
             }
             switch(card.type){
@@ -3689,6 +3742,20 @@ export async function sendChat(chatProcessIndex = -1,arg:{
                         pushPromptInfoBody(prompt.role, prompt.content, promptBodyformatedForChatStore)
                     }
 
+                    if (argonStableLoreBeforeHistory && templateCardIndex === stableLoreIndex && !isArgonStableHeader(prompt.content)) {
+                        stableLorePrompts.length = 0
+                        unformated.lorebook = originalLorePrompts
+                    }
+                    // Record the original plain block above before adding already-rendered lore.
+                    // Its source is registered first, so sync does not relabel lore as instruction.
+                    if (argonStableLoreBeforeHistory && templateCardIndex === stableLoreIndex && stableLorePrompts.some(p => p.content.trim())) {
+                        setRequestStatusSource(prompt, 'instruction', card.name)
+                        prompt.content = stableLorePrompts.filter(p => p.content.trim()).map(p => p.content).join('\n\n') + '\n\n' + prompt.content
+                        prompt.requestStatusSources = [
+                            ...stableLorePrompts.filter(p => p.content.trim()).flatMap(p => p.requestStatusSources ?? []),
+                            ...(prompt.requestStatusSources ?? []),
+                        ]
+                    }
                     pushPrompts([prompt], {
                         kind: card.type === 'jailbreak'
                             ? 'jailbreak'
@@ -3830,11 +3897,23 @@ export async function sendChat(chatProcessIndex = -1,arg:{
         }, 'instruction'))
     }
 
-    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated)
+    globalThis.__risubardSendTiming?.mark('prompt assembled')
+    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated, undefined, target)
+    globalThis.__risubardSendTiming?.mark('editRequest (Lua)')
     for(const message of formated) syncRequestStatusSource(message)
 
     // Inject after preset/script assembly, before the model's token check. This
     // survives optional retrieval failure and presets without a description block.
+    // B-WIKI(a), default off: the fixed wiki rules/guide move unchanged into the
+    // Argon system region every turn; only the evidence stays in the tail.
+    const wikiStaticHeader = cacheFriendlyContext && isNarrativeContextOptedIn()
+        && wikiStaticHeaderEnabled(requestSettings.promptSettings, capturedLorePreset?.promptSettings)
+        ? createNarrativeStaticHeader(responseWikiPromptGuide) : ''
+    const wikiHeaderPlan = planWikiStaticHeader(formated, cacheFriendlyWikiMessages, wikiStaticHeader, responseWikiPromptGuide)
+    if (wikiHeaderPlan.applied) {
+        formated = wikiHeaderPlan.messages
+        cacheFriendlyWikiMessages.splice(0, cacheFriendlyWikiMessages.length, ...wikiHeaderPlan.wikiMessages)
+    }
     if (cacheFriendlyWikiMessages.length) {
         formated = insertBeforeLatestUserMessage(formated, cacheFriendlyWikiMessages)
     }
@@ -3851,7 +3930,10 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     narrativeContextObservation.inquiryDurationMs += requiredWikiDurationMs
 
     if(requestSettings.promptInfoInsideChat && requestSettings.promptTextInfoInsideChat){
-        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore)
+        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore, undefined, target)
+        if (wikiHeaderPlan.applied) {
+            promptBodyformatedForChatStore = planWikiStaticHeader(promptBodyformatedForChatStore, [], wikiStaticHeader).messages
+        }
         if (cacheFriendlyWikiMessages.length) {
             promptBodyformatedForChatStore = insertBeforeLatestUserMessage(promptBodyformatedForChatStore, cacheFriendlyWikiMessages)
         }
@@ -3904,6 +3986,67 @@ export async function sendChat(chatProcessIndex = -1,arg:{
             return v.content !== ''  || (v.multimodals && v.multimodals.length > 0)
         })
     }
+    let stickyPlan: StickyPlan<OpenAIChat> | null = null
+    if (argonStickyLoreAtResetTurn && capturedLorePreset?.id) {
+        const saved = (generationScope.chat as Chat & { risuBardStickyLore?: StickyRecord }).risuBardStickyLore
+        // Pin mode (candidate): request preset and stored mirror must both hold the same argonStickyLorePinTurns; else 0 = off.
+        const pinTurns = stickyPinTurns(requestSettings.promptSettings?.argonStickyLorePinTurns, capturedLorePreset.promptSettings?.argonStickyLorePinTurns)
+        const active: StickyItem[] = []
+        for (let i = 0; i < normalActives.length; i++) {
+            const lore = normalActives[i]
+            const entry = lore.sourceIdentity.entry
+            const rendered = originalLorePrompts[i]?.content
+            if (lore.role !== 'system' || lore.requestStatusKind !== 'lorebook'
+                || entry.mode !== 'normal' || entry.alwaysActive || !entry.id
+                || !rendered || rendered !== rendered.trim()) continue
+            if (!formated.some(message => message.requestStatusSources?.some(source =>
+                source.kind === 'lorebook' && source.name === lore.source && source.content === rendered))) continue
+            active.push({ key: `${lore.sourceIdentity.scopeId}:${entry.id}`, hash: await stickyHash(rendered),
+                content: rendered, name: lore.source, kind: 'lorebook',
+                ...(pinTurns > 0 ? { pinnable: !entry.content?.includes('{{') && entry.content?.trim() === rendered } : {}) })
+        }
+        const sources = [...active]
+        const known = new Set(active.map(item => item.key + '\0' + item.hash))
+        if (saved?.promoted?.length || (pinTurns > 0 && saved?.pins?.length)) {
+            const all = [
+                ...(currentChar.globalLore ?? []).map(entry => ({ scopeId: `character:${currentChar.chaId}`, entry })),
+                ...(generationScope.chat.localLore ?? []).map(entry => ({ scopeId: `chat:${generationScope.chat.id ?? currentChar.chatPage}`, entry })),
+                ...getModuleLorebooksWithSources({ character: currentChar, chat: generationScope.chat }),
+            ]
+            for (const { scopeId, entry } of all) {
+                const key = `${scopeId}:${entry.id}`
+                if (!entry.id || !(saved.promoted.some(item => item.key === key)
+                    || (pinTurns > 0 && (saved.pins ?? []).some(pin => pin.items.some(item => item.key === key))))
+                    || entry.enabled === false || entry.mode !== 'normal' || entry.alwaysActive
+                    || !entry.content?.trim() || entry.content.includes('{{')) continue
+                const content = entry.content.trim()
+                const hash = await stickyHash(content)
+                if (known.has(key + '\0' + hash)) continue
+                sources.push({ key, hash, content,
+                    name: entry.comment, kind: 'lorebook' })
+                known.add(key + '\0' + hash)
+            }
+        }
+        const planned = await planStickyReset({
+            enabled: true, presetHash: await stickyHash(capturedLorePreset.id),
+            messages: formated, active, sources, previous: saved,
+            branchMatches: pinTurns > 0
+                ? await stickyBranchMatchesOrReroll(saved, generationScope.chat.message)
+                : await stickyBranchMatches(saved, generationScope.chat.message),
+            turns: stickyTurns(requestSettings.promptSettings?.argonStickyLoreTurns),
+            ...(pinTurns > 0 ? { pinTurns } : {}),
+        })
+        if (!planned.aborted) {
+            const plannedTokens = planned.messages === formated ? inputTokens
+                : (await Promise.all(planned.messages.map(message => tokenizer.tokenizeChat(message)))).reduce((sum, count) => sum + count, 0)
+            if (plannedTokens <= inputTokenLimit) {
+                formated = planned.messages
+                inputTokens = plannedTokens
+                stickyPlan = planned
+            }
+        }
+    }
+    globalThis.__risubardSendTiming?.mark('token recheck + sticky lore')
     //estimate tokens
     let outputTokens = maxResponseTokens
     if(inputTokens + outputTokens > maxContextTokens){
@@ -3983,6 +4126,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     })
 
     if (!arg.previewPrompt) captureChatContext(realChatId, formated)
+    globalThis.__risubardSendTiming?.mark('requestChatData call')
     const req = await requestChatData({
         formated: formated,
         biasString: biases,
@@ -4002,6 +4146,7 @@ export async function sendChat(chatProcessIndex = -1,arg:{
         rememberToolUsage: requestSettings.rememberToolUsage,
     }, 'model', abortSignal)
 
+    globalThis.__risubardSendTiming?.finish('response returned')
     console.log(req)
     if(req.model){
         generationInfo.model = getGenerationModelString(req.model)
@@ -4341,6 +4486,17 @@ export async function sendChat(chatProcessIndex = -1,arg:{
     }
 
     let needsAutoContinue = false
+    if (stickyPlan && !arg.previewPrompt) {
+        const stickyHeadIndex = generationScope.chat.message.length - 1
+        const stickyHead = generationScope.chat.message[stickyHeadIndex]
+        const confirmed = !abortSignal.aborted && !!result.trim() && stickyHead?.role === 'char'
+            && (!('finishReason' in req) || !['content_filter', 'refusal'].includes(req.finishReason ?? ''))
+        const record = await committedStickyRecord(stickyPlan, confirmed, stickyHeadIndex, stickyHead?.data ?? '',
+            stickyPlan.record?.pins ? generationScope.chat.message[stickyHeadIndex - 1]?.data ?? '' : undefined)
+        if (record) {
+            (generationScope.chat as Chat & { risuBardStickyLore?: StickyRecord }).risuBardStickyLore = record
+        }
+    }
     const resultTokens = await tokenize(result) + (arg.usedContinueTokens || 0)
     if (generationInfo) generationInfo.outputTokens = resultTokens
     if(requestSettings.autoContinueMinTokens > 0 && resultTokens < requestSettings.autoContinueMinTokens){

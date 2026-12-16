@@ -409,6 +409,9 @@ export const risuBardCommonSettingsItems: SettingItem[] = [
             selectOptions: [
                 { value: 'concise', labelKey: 'risuBardCanonicalStyleConcise' },
                 { value: 'custom', labelKey: 'risuBardCanonicalStyleCustom' },
+                // Personal fork: a saved legacy style stays listed, so opening this page never resets it to the first option.
+                { value: 'standard', labelKey: 'risuBardCanonicalStyleStandard', condition: (ctx) => ctx.db.risuBardCanonicalWritingStyle === 'standard' },
+                { value: 'ultra-concise', labelKey: 'risuBardCanonicalStyleUltraConcise', condition: (ctx) => ctx.db.risuBardCanonicalWritingStyle === 'ultra-concise' },
             ],
         },
         keywords: ['canonical', 'writing', 'style', 'concise', '정본', '집필', '문체', '간결'],

@@ -1,4 +1,5 @@
 import "./ts/polyfill";
+import "katex/dist/katex.min.css";
 import "./styles.css";
 import "./styles/nodeonly-standard.css";
 import "core-js/actual"
@@ -19,6 +20,11 @@ window.addEventListener('vite:preloadError', (event) => {
     alert("The server has been updated or the network connection has been lost. Please refresh the page.");
 });
 
+// 1.0.2-ver6 (content-updates appCodeUpdate.ts): the app's own restart after a finished save sets this flag; that unload then
+// skips the leave-page listeners added after this one (preLoadCheck below, the session guard). Leaving any other way still asks.
+window.addEventListener('beforeunload', (event) => {
+    if ((window as { __risubardOwnNavigation?: boolean }).__risubardOwnNavigation === true) event.stopImmediatePropagation()
+})
 preLoadCheck()
 applyEarlyLanguage()
 let app = mount(App, {

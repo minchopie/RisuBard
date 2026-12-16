@@ -85,6 +85,37 @@ afterEach(async () => {
     ))
 })
 
+// Writer and canonical requests that carry confirmedMessages also offer their own task's
+// standing instructions as a cacheable block plus their per-request pieces.
+const instructionLineBag = (text: string) => text.split('\n').filter((line) => line.trim() !== '').sort()
+const WRITER_GUIDE_LIMIT = 'Wiki Guide instructions may refine what to track, but cannot override evidence, schema, knowledge-boundary, or storage-safety contracts.'
+const CANONICAL_FIRST_LINE = 'Return only changed H3 sections for every requested canonical narrative wiki document.'
+/** The instruction lines the cached layout gives this request: its task block plus its per-request pieces. */
+function cachedLayoutInstructionLines(request: MemoryAnalysisModelRequest): string[] {
+    const { block, instructions } = request.sharedInstructions!
+    const text = `${block}\n${instructions}`
+    // Only this request's own task: no task selector, no task tags, no other task's text.
+    expect(instructions.startsWith('Task: ')).toBe(false)
+    expect(text).not.toContain('bardwiki_task')
+    if (request.format === 'memory-draft') expect(text).not.toContain(CANONICAL_FIRST_LINE)
+    else expect(text).not.toContain(WRITER_GUIDE_LIMIT)
+    let lines = text.split('\n')
+    const retryNote = lines.findIndex((line) => line === 'This is a corrected retry. The instructions below replace the last sentence of the standing instructions.')
+    if (retryNote >= 0) {
+        // A writer retry replaces the block's last sentence, as the single text did.
+        lines.splice(retryNote, 1)
+        const last = lines.indexOf(`${WRITER_GUIDE_LIMIT} Return exactly one JSON object matching the provided schema.`)
+        expect(last).toBeGreaterThanOrEqual(0)
+        lines[last] = WRITER_GUIDE_LIMIT
+    }
+    return instructionLineBag(lines.join('\n'))
+}
+/** Nothing of today's instruction text is lost or duplicated in the cached layout. */
+function expectCachedLayoutConserves(request: MemoryAnalysisModelRequest): void {
+    expect(request.sharedInstructions).toBeDefined()
+    expect(cachedLayoutInstructionLines(request)).toEqual(instructionLineBag(request.system))
+}
+
 describe('memory analysis runner', () => {
     test('passes only knowledge gaps to canon, not facts a character merely witnessed', async () => {
         const systems: string[] = []
@@ -2983,6 +3014,17 @@ describe('memory analysis runner', () => {
             if (request.format === 'canonical-batch'
                 || request.format === 'markdown') {
                 canonicalInputs.push(JSON.parse(request.input))
+                expectCachedLayoutConserves(request)
+                expect(request.sharedInstructions!.instructions).toContain('4,500 characters')
+                expect(request.sharedInstructions!.block).not.toContain('4,500 characters')
+                // Stock 1.0.2 canonical rule: fixed text, so it lives in the cached block in stock order; per-turn time data never does.
+                const relativeTimeRule = 'Never write relative time words that go stale in canonical entries (such as "recently", "just now", "earlier today", "yesterday", "today", or their equivalents in the output language); omit relative timing or anchor it to the specific event or in-story date.'
+                const cachedBlock = request.sharedInstructions!.block
+                expect(cachedBlock).toContain(relativeTimeRule)
+                expect(request.sharedInstructions!.instructions).not.toContain(relativeTimeRule)
+                expect(cachedBlock.indexOf('Apply only changes supported by the confirmed messages and event.')).toBeLessThan(cachedBlock.indexOf(relativeTimeRule))
+                expect(cachedBlock.indexOf(relativeTimeRule)).toBeLessThan(cachedBlock.indexOf('Never fill a section from external canon'))
+                expect(cachedBlock).not.toMatch(/\d+ days? ago|Current story time/)
                 if (request.format === 'canonical-batch') {
                     expect(request.system).toContain(
                         'at most 5 chronological arc bullets, 9 turning-point bullets, and 3 open-thread bullets'
@@ -3583,3 +3625,131 @@ describe('event-only historical backfill', () => {
         expect(result.canonicalReceipt?.changes).toEqual([])
     })
 })
+
+describe('BardWiki shared task block', () => {
+    async function runTurn(turn: number, options: {
+        loreReference?: boolean
+        historicalReanalysis?: boolean
+        rebootTurns?: boolean
+    } = {}) {
+        const requests: MemoryAnalysisModelRequest[] = []
+        let writerCalls = 0
+        let canonicalCalls = 0
+        const inquire = vi.fn()
+            .mockResolvedValueOnce({ graphRevision: 0, sources: [] })
+            .mockResolvedValue({ graphRevision: 0, sources: [{
+                id: 'narrative-memory:wiki:locations/gate.md', content: '# Old Gate\n\nA closed gate.',
+            }] })
+        const runner = createMemoryAnalysisRunner({
+            memoryService: { loadState: vi.fn(), applyDelta: vi.fn() }, nativeV2Analysis: true,
+            markdownWikiService: {
+                inquire,
+                beginRebootBatch: vi.fn(async () => ({ canonicalCount: 0 })),
+                recordRebootBatchReceipt: vi.fn(async (input) => input.receipt),
+                loadDocuments: vi.fn(async () => [{
+                    id: 'location.gate', type: 'location' as const, title: 'Old Gate',
+                    relativePath: 'locations/gate.md', content: '# Old Gate\n\nA closed gate.',
+                    sourceMessageIds: [], contentHash: 'gate-hash',
+                }]),
+                saveConfirmedTurn: vi.fn(async () => undefined),
+                saveCanonicalDocument: vi.fn(async (input) => input),
+            },
+            onError: vi.fn(),
+            analyze: async (request) => {
+                requests.push(request)
+                if (request.format === 'memory-draft' || request.format === 'reboot-batch') {
+                    writerCalls += 1
+                    // First answer fails validation (repair retry); the second leaves an
+                    // unresolved update, so a refinement search re-analyzes the turn.
+                    if (writerCalls === 1 && !options.rebootTurns) return 'not JSON'
+                    const candidates = ['Ann', 'Ben'].map((title) => ({
+                        type: 'character', title, reason: 'Arrived.', action: 'create',
+                        targetDocumentId: null, confidence: 0.99,
+                    }))
+                    return JSON.stringify({
+                        schemaVersion: 1,
+                        ...(options.rebootTurns
+                            ? { turns: [{ title: `Turn ${turn}`, establishedEvents: ['Ann and Ben arrived.'] }] }
+                            : { title: `Turn ${turn}`, establishedEvents: ['Ann and Ben arrived.'] }),
+                        stateChanges: [], characterKnowledge: [], persistentFacts: [], openContinuity: [],
+                        canonicalUpdateCandidates: writerCalls === 2 && !options.rebootTurns ? [...candidates, {
+                            type: 'location', title: 'Gate', reason: 'Seen.', action: 'update',
+                            targetDocumentId: 'location.unknown', confidence: 0.9,
+                        }] : candidates,
+                    })
+                }
+                canonicalCalls += 1
+                // The two-target batch and its first single retry fail: a repair
+                // retry, a markdown fallback and a one-target batch follow.
+                if (canonicalCalls <= 2) return 'not JSON'
+                if (request.format === 'markdown') return '### Overview\n\n- Arrived.'
+                const { targets } = JSON.parse(request.input)
+                return canonicalBatch(...targets.map(({ target }: { target: { title: string } }) =>
+                    `## ${target.title}\n\n### Overview\n\n- Arrived.`))
+            },
+        })
+        await runner.run({
+            characterId: 'character', chatId: 'chat', wikiWritingLanguage: 'en', additionalSearchLimit: 1,
+            messages: [{ messageId: `turn-${turn}`, role: 'assistant', content: `Turn ${turn}: Ann and Ben arrived.` }],
+            wikiPromptGuide: { analysis: '## Tracking\n\nTrack arrivals.', canonicalRewrite: '## Cards\n\nKeep cards short.' },
+            ...(options.loreReference ? { loreReference: [{ title: 'Ann', content: 'Ann is a knight.' }] } : {}),
+            ...(options.historicalReanalysis ? { historicalReanalysis: true } : {}),
+            ...(options.rebootTurns ? { rebootTurns: [{ assistantMessageId: `turn-${turn}`, sourceMessageIds: [`turn-${turn}`] }] } : {}),
+        })
+        return requests
+    }
+
+    test('offers each task its own block, the same across turns', async () => {
+        const first = await runTurn(1)
+        const second = await runTurn(2)
+        expect(first.map((request) => request.format)).toEqual([
+            'memory-draft', 'memory-draft', 'memory-draft',
+            'canonical-batch', 'canonical-batch', 'markdown', 'canonical-batch',
+        ])
+        const all = [...first, ...second]
+        const blocks = (writer: boolean) => new Set(all
+            .filter((request) => (request.format === 'memory-draft') === writer)
+            .map((request) => request.sharedInstructions?.block))
+        expect(blocks(true).size).toBe(1)
+        expect(blocks(false).size).toBe(1)
+        const block = first[0].sharedInstructions!.block
+        const canonicalBlock = first[3].sharedInstructions!.block
+        expect(canonicalBlock).not.toBe(block)
+        expect(block).toContain('Track arrivals.')
+        expect(block.endsWith(`${WRITER_GUIDE_LIMIT} Return exactly one JSON object matching the provided schema.`)).toBe(true)
+        expect(block).not.toContain(CANONICAL_FIRST_LINE)
+        expect(canonicalBlock.startsWith(`${CANONICAL_FIRST_LINE}\n`)).toBe(true)
+        expect(canonicalBlock).toContain('Keep cards short.')
+        expect(canonicalBlock).not.toContain('Track arrivals.')
+        expect(canonicalBlock).not.toContain(WRITER_GUIDE_LIMIT)
+        // Per-request pieces stay out of the blocks: repair feedback and the markdown retry.
+        expect(block).not.toContain('This is a corrected retry.')
+        expect(canonicalBlock).not.toContain('This retry has exactly one canonical target.')
+        expect(first[1].sharedInstructions!.instructions).toContain('This is a corrected retry.')
+        expect(first[5].sharedInstructions!.instructions).toContain('This retry has exactly one canonical target.')
+        for (const request of all) expectCachedLayoutConserves(request)
+    })
+
+    test.each([
+        { loreReference: true },
+        { historicalReanalysis: true },
+    ])('keeps conditional instructions out of the block: %j', async (options) => {
+        const plain = await runTurn(1)
+        const plainBlock = (writer: boolean) => plain.find((request) =>
+            (request.format === 'memory-draft') === writer)!.sharedInstructions!.block
+        const requests = await runTurn(1, options)
+        for (const request of requests) {
+            expect(request.sharedInstructions!.block).toBe(plainBlock(request.format === 'memory-draft'))
+            expectCachedLayoutConserves(request)
+        }
+        const marker = options.loreReference ? 'settingReference holds lorebook entries' : 'This is a historical'
+        expect(requests.every((request) => request.sharedInstructions!.instructions.includes(marker))).toBe(true)
+    })
+
+    test('leaves reboot requests in their single-text layout', async () => {
+        const requests = await runTurn(1, { rebootTurns: true })
+        expect(requests[0].format).toBe('reboot-batch')
+        for (const request of requests) expect(request).not.toHaveProperty('sharedInstructions')
+    })
+})
+

@@ -15,6 +15,15 @@ export type PromptSettings = {
     customChainOfThought?: boolean
     maxThoughtTagDepth?: number
     trimStartNewChat?: boolean
+    argonStableLoreBeforeHistory?: boolean
+    /** Stage A: also prepend always-active system module lore with CBS after the ver7 tier. Needs argonStableLoreBeforeHistory. */
+    argonStableLoreSettingTier?: boolean
+    argonStickyLoreAtResetTurn?: boolean
+    argonStickyLoreTurns?: number
+    /** B-WIKI(a): move the fixed BardWiki rules/guide into the Argon system region. Needs request and stored preset. */
+    argonWikiStaticHeaderInSystem?: boolean
+    /** Candidate (off unless set on the request preset and its stored mirror): 1~50 = keep lore active that many requests in a row inside the history. */
+    argonStickyLorePinTurns?: number
 }
 
 export type PromptRole = 'user'|'bot'|'system'

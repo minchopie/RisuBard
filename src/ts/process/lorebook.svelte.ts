@@ -15,6 +15,7 @@ import { v4 } from "uuid";
 import { canRunLorebookSweep, isLorebookEntryEnabled } from './lorebookActivation';
 import { ensureStableLorebookOwnerId } from '../lorebook/ownerIdentity';
 import {
+    getLorebookKeyRegex,
     matchesLorebookKey,
     resolveLorebookMatchingMode,
     type LorebookMatchingMode,
@@ -244,6 +245,13 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
         activated: string
     }[] = bardMatchLog
 
+    const matchMessageCache = new Map<number, { raw: typeof recursivePrompt; folded?: typeof recursivePrompt; combined: Map<typeof recursivePrompt, { raw: typeof recursivePrompt; folded?: typeof recursivePrompt }> }>()
+    const recursiveMatchCache = new Map<typeof recursivePrompt, typeof recursivePrompt>()
+    const foldMatchMessages = (messages: typeof recursivePrompt) => messages.map((m) => ({
+        source: m.source,
+        prompt: m.prompt.toLocaleLowerCase().replace(/\{\{\/\/(.+?)\}\}/g,'').replace(/\{\{comment:(.+?)\}\}/g,''),
+        data: m.data.toLocaleLowerCase().replace(/\{\{\/\/(.+?)\}\}/g,'').replace(/\{\{comment:(.+?)\}\}/g,''),
+    }))
     const searchMatch = (messages:Message[],arg:{
         keys:string[],
         searchDepth:number,
@@ -253,7 +261,6 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
         dontSearchWhenRecursive: boolean
         recursivePrompts: typeof recursivePrompt
     }) => {
-        const sliced = messages.slice(Math.max(0, messages.length - arg.searchDepth),messages.length)
         const newKeys = []
         for (const key of arg.keys) {
             const trimmed = key.trim()
@@ -261,12 +268,10 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                 newKeys.push(trimmed)
             }
         }
-        arg.keys = newKeys
-        let mList:{
-            source:string
-            prompt:string
-            data:string
-        }[] = sliced.map((msg, i) => {
+        arg = {...arg, keys: newKeys}
+        let cached = matchMessageCache.get(arg.searchDepth)
+        if (!cached) {
+            const raw = messages.slice(Math.max(0, messages.length - arg.searchDepth), messages.length).map((msg, i) => {
             if(msg === firstMessageForSearch){
                 return {
                     source: 'first message',
@@ -288,14 +293,27 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                     data: msg.data
                 }
             }
-        }).concat(
-            arg.dontSearchWhenRecursive ? [] : arg.recursivePrompts.map((msg) => {
-                return {
-                    source: 'lorebook ' + msg.source,
-                    prompt: msg.prompt,
-                    data: msg.data
+        })
+            cached = { raw, combined: new Map() }
+            matchMessageCache.set(arg.searchDepth, cached)
+        }
+        let combined: { raw: typeof recursivePrompt; folded?: typeof recursivePrompt } = cached
+        if (!arg.dontSearchWhenRecursive && arg.recursivePrompts.length) {
+            let existing = cached.combined.get(arg.recursivePrompts)
+            if (!existing) {
+                let recursive = recursiveMatchCache.get(arg.recursivePrompts)
+                if (!recursive) {
+                    recursive = arg.recursivePrompts.map(msg => ({
+                        source: 'lorebook ' + msg.source, prompt: msg.prompt, data: msg.data,
+                    }))
+                    recursiveMatchCache.set(arg.recursivePrompts, recursive)
                 }
-            }))    
+                existing = { raw: cached.raw.concat(recursive) }
+                cached.combined.set(arg.recursivePrompts, existing)
+            }
+            combined = existing
+        }
+        const mList = arg.regex ? combined.raw : (combined.folded ??= foldMatchMessages(combined.raw))
 
         if(arg.regex){
             // Legacy compatibility: before RisuAI v2026.10.210 a malformed key only
@@ -308,14 +326,14 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                     continue
                 }
                 const [, pattern, flags] = parsed
-                try {
-                    regexes.push({
-                        regex: new RegExp(pattern, flags),
-                        source: regexString
-                    })
-                } catch (error) {
+                const regex = getLorebookKeyRegex(pattern, flags)
+                if(!regex){
                     continue
                 }
+                regexes.push({
+                    regex,
+                    source: regexString
+                })
             }
             for(const mText of mList){
                 for(const {regex, source} of regexes){
@@ -332,14 +350,6 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
             }
             return false
         }
-
-        mList = mList.map((m) => {
-            return {
-                source: m.source,
-                prompt: m.prompt.toLocaleLowerCase().replace(/\{\{\/\/(.+?)\}\}/g,'').replace(/\{\{comment:(.+?)\}\}/g,''),
-                data: m.data.toLocaleLowerCase().replace(/\{\{\/\/(.+?)\}\}/g,'').replace(/\{\{comment:(.+?)\}\}/g,'')
-            }
-        })
 
         let allMode = arg.all ?? false
         let allModeMatched = true
@@ -726,6 +736,9 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                 const requestStatusKind: RequestInjectionKind = bardEntry
                     ? (bardEntry.bard.activation === 'required' ? 'grimoireRequired' : 'grimoire')
                     : 'lorebook'
+                const contentTokens = await tokenize(risuChatParser(content, {chara: char, chat: chatContext?.chat}))
+                matchMessageCache.clear()
+                recursiveMatchCache.clear()
                 actives.push({
                     depth: depth,
                     pos: pos,
@@ -736,7 +749,7 @@ export async function loadLoreBookV3Prompt(options?: (ChatContext & { renderedFi
                     // so cutoff reflects what actually reaches the context, not the unevaluated source.
                     // runVar is left false (matching the output path in index.svelte.ts), so this
                     // evaluation has no side effects like setvar.
-                    tokens: await tokenize(risuChatParser(content, {chara: char, chat: chatContext?.chat})),
+                    tokens: contentTokens,
                     priority: priority,
                     source: fullLore[i].comment || `lorebook ${i}`,
                     requestStatusKind,

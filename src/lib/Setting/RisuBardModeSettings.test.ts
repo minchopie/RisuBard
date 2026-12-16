@@ -163,11 +163,12 @@ describe('RisuBard mode settings', () => {
         expect(processSource).toContain("wikiWritingLanguage: job.writingLanguage ?? 'ko'")
         // Live analysis and reboot both tell the writer who the player is.
         expect(processSource.split('playerName: getUserName({ character, chat })').length).toBe(3)
-        // Standard and ultra-concise were merged into the single built-in style.
-        expect(settingsData).not.toContain("value: 'standard'")
+        // New choices are the single built-in style or custom; a saved legacy style is listed only while it is the saved value.
         expect(settingsData).toContain("value: 'concise'")
-        expect(settingsData).not.toContain("value: 'ultra-concise'")
         expect(settingsData).toContain("value: 'custom'")
+        expect(settingsData).toContain("value: 'standard', labelKey: 'risuBardCanonicalStyleStandard', condition: (ctx) => ctx.db.risuBardCanonicalWritingStyle === 'standard'")
+        expect(settingsData).toContain("value: 'ultra-concise', labelKey: 'risuBardCanonicalStyleUltraConcise', condition: (ctx) => ctx.db.risuBardCanonicalWritingStyle === 'ultra-concise'")
+        expect(settingsData.indexOf("value: 'concise'")).toBeLessThan(settingsData.indexOf("value: 'standard'"))
         expect(settingsData).toContain("bindKey: 'risuBardCanonicalCustomStyle'")
         expect(settingsData).toContain("db.risuBardCanonicalWritingStyle === 'custom'")
         expect(settingsData).toContain('normalizeRisuBardCanonicalCustomStyle(value)')

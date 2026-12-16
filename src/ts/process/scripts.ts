@@ -1,4 +1,5 @@
 import { get } from "svelte/store";
+import { untrack } from "svelte";
 import { preserveOocTurnMarker } from '../risubard/oocTurns';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { type character, type customscript, type Database, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
@@ -72,6 +73,14 @@ let processScriptCache = new Map<string, string>()
 
 function generateScriptCacheKey(scripts: customscript[], data: string, mode: ScriptMode, chatID = -1, cbsConditions: CbsConditions = {}, characterId = '', chat?: import('../storage/database.svelte').Chat, db?:Database, chara?:character) {
     let hash = data + '|||' + mode + '|||' + characterId + '|||' + (chat?.id ?? '') + '|||';
+    if (mode === 'editdisplay') {
+        const lastMessageId = untrack(() => {
+            const selected = chara && 'chats' in chara ? chara : getCurrentCharacter()
+            const current = chat ?? selected?.chats?.[selected.chatPage]
+            return cbsConditions.lastMessageId ?? (current ? current.message.length - 1 : '')
+        })
+        hash += `${lastMessageId ?? ''}|||`
+    }
     for (const script of scripts) {
         if(script.type !== mode){
             continue
@@ -122,7 +131,16 @@ async function processScriptFullInternal(char:character|simpleCharacterArgument,
     // Each parse is a sibling operation. The parser mutates callStack on its
     // options, so reusing one object makes sequential regex rules look recursive.
     const parserOptions = () => ({ chara: parserCharacter, chat: targetChat, chatID, cbsConditions, db })
-    data = await runLuaEditTrigger(char, mode, data, { index:chatID }, target)
+    const meta: { index: number, streaming?: boolean } = { index: chatID }
+    if (mode === 'editdisplay') {
+        meta.streaming = chatID >= 0 && untrack(() => {
+            const current = getCurrentCharacter()
+            const chat = current?.chats?.[current.chatPage]
+            return current?.chaId === char.chaId && chat?.isStreaming === true
+                && chatID === chat.message.length - 1
+        })
+    }
+    data = await runLuaEditTrigger(char, mode, data, meta, target)
 
     if(mode === 'editdisplay'){
         const currentChar = getCurrentCharacter()

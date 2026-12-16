@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { resolvePlaySetHtml, transferMediaScope } from '../transferAssets';
 import markdownit from 'markdown-it'
 import { appVer, getCurrentCharacter, getDatabase, type Chat, type Database, type character, type customscript, type triggerscript } from '../storage/database.svelte';
 import { DBState, selIdState } from '../stores.svelte';
@@ -507,6 +508,7 @@ async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|c
 
     let needsSourceAccess = false
     let cx: number|null = null
+    let missing: Set<string> | undefined
 
     data = await replaceAsync(data, assetRegex, async (full:string, type:string, name:string) => {
         name = name.toLocaleLowerCase()
@@ -546,7 +548,11 @@ async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|c
             }
 
             if(assetPaths){
+                if(missing?.has(name)) return ''
                 match = getClosestMatch(name, assetPaths)
+                // A new alias can make an earlier miss reachable.
+                if(match) missing?.clear()
+                else (missing ??= new Set()).add(name)
             }
 
             if(!match){
@@ -647,13 +653,14 @@ function createMissingInlayPlaceholder(id: string): HTMLDivElement {
     return box
 }
 
-export function parseInlayAssets(data:string){
+export function parseInlayAssets(data:string, scope = transferMediaScope()){
     const inlayMatch = data.match(/{{(inlay|inlayed|inlayeddata)::(.+?)}}/g)
     if(inlayMatch){
         const occurrences = new Map<string, number>()
         for(const inlay of inlayMatch){
             const inlayType = inlay.startsWith('{{inlayed') ? 'inlayed' : 'inlay'
-            const id = inlay.substring(inlay.indexOf('::') + 2, inlay.length - 2)
+            const sourceId = inlay.substring(inlay.indexOf('::') + 2, inlay.length - 2)
+            const id = typeof scope?.inlays?.[sourceId] === 'string' ? scope.inlays[sourceId] as string : sourceId
             const occurrence = occurrences.get(id) ?? 0
             occurrences.set(id, occurrence + 1)
             const escapedId = id.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -900,7 +907,8 @@ export async function ParseMarkdown(
         })
     }
 
-    data = parseInlayAssets(data ?? '')
+    const mediaScope = transferMediaScope(char as character)
+    data = parseInlayAssets(data ?? '', mediaScope)
 
     data = parseThoughtsAndTools(data)
 
@@ -912,7 +920,7 @@ export async function ParseMarkdown(
             return data
         }
     }
-    return trimMarkdown(data)
+    return resolvePlaySetHtml(trimMarkdown(data), mediaScope)
 }
 
 // LRU cache for DOMPurify + decodeStyle results.
@@ -1938,7 +1946,14 @@ export function risuChatParser(da:string, arg:{
                 break
             }
             default:{
-                nested[0] += da[pointer]
+                // Copy literal text up to the next CBS delimiter. #each may rewrite da.
+                const start = pointer
+                while(pointer + 1 < da.length){
+                    const next = da.charCodeAt(pointer + 1)
+                    if(next === 123 || next === 125 || next === 35) break // { } #
+                    pointer++
+                }
+                nested[0] += da.slice(start, pointer + 1)
                 break
             }
         }

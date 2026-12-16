@@ -1,6 +1,10 @@
 <script lang="ts">
 
+    import { restoreOpenDeletion, acceptOpenDeletion } from 'src/ts/nasSync';
+    import { transferBusy, syncSaveHold } from 'src/ts/transferState';
     import Suggestion from './Suggestion.svelte';
+    import { localAI } from 'src/ts/localAI.svelte';
+    import { openSettings, SettingsRoute } from 'src/ts/routing';
     import { CameraIcon, ChevronUpIcon, ChevronDownIcon, ChevronsUpIcon, ChevronsDownIcon, DatabaseIcon, FileTextIcon, GlobeIcon, ImagePlusIcon, LanguagesIcon, Laugh, MenuIcon, MicOffIcon, PackageIcon, Plus, RefreshCcwIcon, ReplyIcon, Send, StepForwardIcon, XIcon, BrainIcon, ArrowDown, ZapIcon, Maximize2, Minimize2, BookOpenIcon, WandSparklesIcon, Undo2Icon, LoaderCircleIcon, SquareIcon, PauseIcon } from "@lucide/svelte";
     import { runInputAssistant } from "src/ts/risubard/inputAssistantRunner";
     import { startBgmDjTurn } from "src/ts/bgm/djRunner";
@@ -799,6 +803,7 @@ import { isMobile } from 'src/ts/platform'
         }
 
         preparingInput = true
+        globalThis.__risubardSendTiming?.begin()
         try {
             const target = captureGenerationTarget(DBState.db.characters[selectedChar])
             const requestSettings = {...DBState.db}
@@ -816,10 +821,15 @@ import { isMobile } from 'src/ts/platform'
                 removeChatDraftIfMatches(target.characterId, target.chatId, {m: submittedInput, t: submittedTranslation})
             }
             const activeChat = await ensureActiveChatReady(selectedChar)
+            globalThis.__risubardSendTiming?.mark('chat ready')
             if(!activeChat) return
 
             let cha = activeChat.message
 
+            if(globalThis.__risubardSendTiming?.command(submittedInput)){
+                clearSubmittedDraft()
+                return
+            }
             if(submittedInput.startsWith('/')){
                 const commandTarget = resolveGenerationTarget(DBState.db.characters, target)
                 const commandProcessed = await processMultiCommand(submittedInput, {
@@ -849,6 +859,7 @@ import { isMobile } from 'src/ts/platform'
                 if (!char) return
                 if(char.type === 'character'){
                     let triggerResult = await runTrigger(char,'input', {chat: activeChat})
+                    globalThis.__risubardSendTiming?.mark('input trigger (clone + Lua onInput)')
                     if(triggerResult){
                         cha = triggerResult.chat.message
                     }
@@ -872,6 +883,8 @@ import { isMobile } from 'src/ts/platform'
             const destination = resolveGenerationTarget(DBState.db.characters, target)
             if (!destination) return
             destination.chat.message = cha
+            globalThis.__risubardSendTiming?.mark('editInput (Lua + plugin input) -> message pushed')
+            globalThis.__risubardSendTiming?.afterPaint('message painted')
             // The BGM auto DJ reads this new message beside the main request.
             const sentMessage = cha.at(-1)
             if (!continueResponse && input !== '' && sentMessage?.role === 'user') {
@@ -883,6 +896,7 @@ import { isMobile } from 'src/ts/platform'
             await sleep(10)
             if (isTargetVisible()) updateInputSizeAll()
             preparingInput = false
+            globalThis.__risubardSendTiming?.mark('sendChatMain start')
             await sendChatMain(continueResponse, target, requestSettings)
         } catch (error) {
             console.error(error)
@@ -1177,11 +1191,11 @@ import { isMobile } from 'src/ts/platform'
     let inputTranslateHeight = $state("44px")
     let inputTranslateEle:HTMLTextAreaElement = $state()
 
-    // Standard theme: composer width follows the configured chat width (matches message cards).
+    // Mobile/tablet uses the full chat pane; desktop follows the configured message width.
     // Other themes: no width limit (original full-width behavior).
     let isStandardTheme = $derived(DBState.db.theme === '')
     let composerWidthClass = $derived(
-        !isStandardTheme ? '' :
+        !isStandardTheme || isMobile ? '' :
         DBState.db.nodeOnlyStandardChatWidth === 'full' ? 'max-w-full' :
         DBState.db.nodeOnlyStandardChatWidth === 'wide' ? 'max-w-6xl' :
         'max-w-3xl'
@@ -1375,6 +1389,15 @@ import { isMobile } from 'src/ts/platform'
     <main class="relative z-0 h-full min-w-0 flex-1 [contain:layout]" data-chat-pane use:trackNavigatorViewport>
     <!-- Inside the chat pane's z-0 stacking context so bot UI (FAB panels) can cover it. -->
     <SideBarArrow />
+    {#if (currentChatSlot as any)?.risuSyncDeleted && currentCharacter}
+        <!-- NAS sync kept this open chat through a remote deletion: inline restore state, no navigation, no popup. -->
+        <div class="absolute left-2 right-2 top-2 z-30 flex flex-wrap items-center gap-2 rounded-lg border border-darkborderc bg-bgcolor/95 px-3 py-2 text-sm shadow" role="status" aria-live="polite" data-sync-deleted-banner>
+            <span class="min-w-0 flex-1">다른 기기에서 이 대화를 지웠어요. 이 기기에는 그대로 남아 있어요.</span>
+            <!-- Admission is the common helper's (transferUnavailable + busy ownership); the buttons also disable while anything runs. -->
+            <button type="button" class="rounded border border-darkborderc px-2 py-1 disabled:opacity-50" disabled={$transferBusy || $syncSaveHold || currentChatSlot.isStreaming || $doingChat} onclick={() => { void restoreOpenDeletion(currentCharacter.chaId, currentChatSlot.id!).catch(error => alertError(String(error))) }}>되살리기</button>
+            <button type="button" class="rounded border border-darkborderc px-2 py-1 disabled:opacity-50" disabled={$transferBusy || $syncSaveHold || currentChatSlot.isStreaming || $doingChat} onclick={() => { void acceptOpenDeletion(currentCharacter.chaId, currentChatSlot.id!).catch(error => alertError(String(error))) }}>삭제 적용</button>
+        </div>
+    {/if}
 
     {#if DBState.db.nodeOnlyScrollButtonType !== 'off' && currentChat.length > 0}
         <div
@@ -1503,6 +1526,12 @@ import { isMobile } from 'src/ts/platform'
                     style="{DBState.db.fixedChatTextarea ? 'z-index:29;' : ''}"
             >
               <div class="mx-auto w-full {composerWidthClass} px-2">
+                {#if localAI.available && localAI.enabled}
+                    <button type="button" data-local-ai-status class="mb-2 w-full break-words text-left text-sm text-textcolor2 underline"
+                        onclick={() => openSettings(SettingsRoute.ModelPreset)}>
+                        기기 내 AI · {localAI.model?.name ?? 'AI 설정에서 GGUF 모델을 선택해 주세요'}
+                    </button>
+                {/if}
                 {#if showSaveLoadToolbar}
                     <div data-composer-save-toolbar>
                         <RisuBardSaveLoadShortcuts

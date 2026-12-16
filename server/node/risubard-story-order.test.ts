@@ -144,20 +144,33 @@ describe('story arc continuity', () => {
 })
 
 describe('retired history folder', () => {
-    test('is removed when the wiki is opened and no longer written', async () => {
+    // This fork keeps existing per-document history as user data (it travels with play-set/NAS captures): the wiki no longer
+    // writes history, still removes the legacy whole-wiki snapshots on open, and leaves the old files untouched on open and save.
+    test('keeps existing per-document history on open and on canonical save, still removes legacy snapshots and writes no new history', async () => {
         const wiki = await newWiki()
         const alice = await wiki.saveCanonicalDocument({ ...scope, type: 'character', title: 'Alice',
             sourceMessageIds: ['a1'], markdown: '## Alice\n\n### Knowledge\n\n- Knows the gate.' })
         const workspace = resolveMarkdownWikiWorkspace(directories.at(-1)!, 'character', 'chat')
         await fs.mkdir(join(workspace.historyDirectory, alice.id), { recursive: true })
         await fs.writeFile(join(workspace.historyDirectory, alice.id, 'old.md'), 'old')
+        await fs.mkdir(workspace.snapshotsDirectory, { recursive: true })
+        await fs.writeFile(join(workspace.snapshotsDirectory, 'legacy'), 'x')
+        const historyFile = join(workspace.historyDirectory, alice.id, 'old.md')
+        const listing = async () => (await fs.readdir(workspace.historyDirectory, { recursive: true })).map(String).sort()
+        const before = await listing()
+        expect(before).toEqual([alice.id, join(alice.id, 'old.md')])
 
         const reopened = createMarkdownNarrativeWiki(directories.at(-1)!, { externalEditSweepMs: 0 })
         await reopened.loadView('character', 'chat')
-        await expect(fs.readdir(workspace.historyDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(await fs.readFile(historyFile, 'utf8')).toBe('old')
+        expect(await listing()).toEqual(before)
+        await expect(fs.access(workspace.snapshotsDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
 
         await reopened.saveCanonicalDocument({ ...scope, documentId: alice.id, type: 'character', title: 'Alice',
             sourceMessageIds: ['a2'], markdown: '## Alice\n\n### Knowledge\n\n- Knows the gate and the bell.' })
-        await expect(fs.readdir(workspace.historyDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
+        const view = await reopened.loadView('character', 'chat')
+        expect(view.documents.find((document) => document.id === alice.id)?.content).toContain('the bell')
+        expect(await fs.readFile(historyFile, 'utf8')).toBe('old')
+        expect(await listing()).toEqual(before) // no new history copy was written by the save
     })
 })
